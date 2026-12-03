@@ -1,0 +1,44 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Node / dashboard ---
+node_modules/
+dist/
+build/
+.next/
+*.tsbuildinfo
+
+# --- Configuração local / segredos ---
+config/feature_flags.local.yaml
+config/*.local.yaml
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# --- Dados e artefactos de ML ---
+data/
+models/artifacts/
+*.parquet
+*.feather
+
+# --- Infra ---
+terraform.tfstate
+terraform.tfstate.*
+.terraform/
+*.tfvars
+
+# --- Editor / OS ---
+.DS_Store
+.idea/
+.vscode/settings.json

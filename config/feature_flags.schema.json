@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Feature Flags — FCF",
+  "description": "Flags configuráveis compartilhadas pelo monorepo. Todos os valores de exemplo têm 'enabled: false' para respeitar a restrição de opt-in.",
+  "type": "object",
+  "properties": {
+    "version": { "type": "string", "const": "1" },
+    "monitoring": {
+      "type": "object",
+      "properties": {
+        "ueba": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "consent_record_ref": { "type": "string" } } },
+        "dlp": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "consent_record_ref": { "type": "string" } } },
+        "network_traffic": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "consent_record_ref": { "type": "string" } } }
+      },
+      "required": ["ueba", "dlp", "network_traffic"]
+    },
+    "behavioral_analysis": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "model_version": { "type": "string" } } },
+    "threat_scoring": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "model_version": { "type": "string" } } },
+    "active_response": { "type": "object", "properties": { "hack_back": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "require_legal_authorization": { "type": "boolean" }, "scope_allowlist": { "type": "array", "items": { "type": "string" } }, "token_required": { "type": "boolean" }, "revocation_policy": { "type": "string" } } } } },
+    "audit": { "type": "object", "properties": { "decision_log_enabled": { "type": "boolean" }, "ledger_reversibility_enabled": { "type": "boolean" }, "log_sink": { "type": "string" } } },
+    "reversibility": { "type": "object", "properties": { "rollback_on_error": { "type": "boolean" }, "max_rollback_steps": { "type": "integer" } } }
+  },
+  "required": ["version", "monitoring", "behavioral_analysis", "threat_scoring", "active_response", "audit", "reversibility"]
+}

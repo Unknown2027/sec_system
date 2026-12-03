@@ -1,0 +1,57 @@
+# FCF — Feature Flags (shared)
+# RESTRIÇÃO FUNDAMENTAL: monitorização de utilizadores nasce DESATIVADA por predefinição.
+version: "1"
+
+# ---------------------------------------------------------------------------
+# Monitoring de utilizadores (UEBA, DLP, análise comportamental)
+# ---------------------------------------------------------------------------
+monitoring:
+  ueba:
+    enabled: false          # opt-in explícito
+    consent_record_ref: null
+  dlp:
+    enabled: false
+    consent_record_ref: null
+  network_traffic:
+    enabled: false
+    consent_record_ref: null
+
+# ---------------------------------------------------------------------------
+# Análise comportamental / UEBA
+# ---------------------------------------------------------------------------
+behavioral_analysis:
+  enabled: false            # opt-in
+  model_version: ""         # para quando ativar
+
+# ---------------------------------------------------------------------------
+# Scoring de ameaça (ML)
+# ---------------------------------------------------------------------------
+threat_scoring:
+  enabled: false            # opt-in
+  model_version: ""
+
+# ---------------------------------------------------------------------------
+# Resposta automática ("hack back") fora do perímetro do cliente
+# ---------------------------------------------------------------------------
+active_response:
+  hack_back:
+    enabled: false          # desligado por predefinição
+    require_legal_authorization: true
+    scope_allowlist: []     # lista de alvos permitidos
+    token_required: true
+    revocation_policy: "immediate"   # reverter imediatamente se não autorizado
+
+# ---------------------------------------------------------------------------
+# Audit
+# ---------------------------------------------------------------------------
+audit:
+  decision_log_enabled: true
+  ledger_reversibility_enabled: true
+  log_sink: "core/decision_log"
+
+# ---------------------------------------------------------------------------
+# Reversibilidade geral
+# ---------------------------------------------------------------------------
+reversibility:
+  rollback_on_error: true
+  max_rollback_steps: 5
