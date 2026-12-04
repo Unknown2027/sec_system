@@ -1,0 +1,28 @@
+[package]
+name = "fcf-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# gRPC / protobuf
+tonic = "0.11"
+prost = "0.12"
+
+# Serialização / configuração YAML (feature flags)
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+uuid = { version = "1", features = ["v4"] }
+
+# Erros tipados
+anyhow = "1"
+
+# Hashmap thread-safe para o audit-decision log (in-memory, dev)
+parking_lot = "0.12"
+
+# Logging estruturado
+log = "0.4"
+env_logger = "0.11"
+
+[build-dependencies]
+# Gerado manualmente com protoc (ver proto/core.proto). Não é necessário
+# build.rs se os ficheiros .rs forem gerados e copiados para src/prost/.

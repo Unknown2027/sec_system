@@ -10,6 +10,10 @@ venv/
 .coverage
 htmlcov/
 
+# --- Rust / cargo ---
+target/
+Cargo.lock
+
 # --- Node / dashboard ---
 node_modules/
 dist/

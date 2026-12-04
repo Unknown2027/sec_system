@@ -1,0 +1,118 @@
+//! Ponto de entrada do serviço Core (Deteção e Resposta).
+//!
+//! Este binary demonstra a lógica central do serviço:
+//!   - carregar config (flags) de config/feature_flags.yaml
+//!   - receber um evento normalizado (equivalente ao rpc HandleNormalizedEvent)
+//!   - aplicar motor de regras + score de confiança
+//!   - registrar a decisão no audit-decision log
+//!   - requerer uma ação de contenção (equivalente ao rpc RequestContainmentAction)
+//!     em modo dry-run
+//!
+//! O servidor gRPC real (tonic) será adicionado quando o código gerado por
+//! `protoc` estiver disponível (ver comentários em src/prost.rs).
+
+use fcf_core::{
+    config::Config,
+    decision::{DecisionStore, build_decision_proto},
+    prost,
+    rules::RuleEngine,
+    action::ContainmentActionService,
+};
+use prost::fcf::core::v1::{
+    NormalizedEvent, ContainmentActionRequest,
+};
+use std::sync::Arc;
+
+fn main() {
+    env_logger::init();
+
+    // Carrega flags compartilhadas (monitoramento vem false por defeito).
+    let cfg = match Config::from_file("config/feature_flags.yaml") {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            eprintln!("aviso: config não carregada ({}), usando defaults", e);
+            Arc::new(Config::default())
+        }
+    };
+
+    let decisions = Arc::new(DecisionStore::default());
+    let rules = Arc::new(RuleEngine::default());
+    let actions = Arc::new(ContainmentActionService::new(Arc::clone(&decisions)));
+
+    // --- Caso de teste: evento de exemplo (simula entrada via gRPC) ---
+    let event = NormalizedEvent {
+        event_id: "evt-001".into(),
+        client_id: "client-01".into(),
+        kind: "anomaly".into(),
+        source: "agent-01".into(),
+        severity: 2, // CRITICAL
+        attributes: std::collections::HashMap::new(),
+        payload: "{\"foo\": \"bar\"}".into(),
+    };
+
+    // Regra de segurança: se monitorização de utilizadores estiver opt-in
+    // desativada, eventos de ueba/dlp não são processados.
+    match event.kind.as_str() {
+        "ueba_signal" if !cfg.ueba_enabled() => {
+            eprintln!("monitoramento UEBA está desativado (opt-in)");
+            return;
+        }
+        "dlp_violation" if !cfg.dlp_enabled() => {
+            eprintln!("monitoramento DLP está desativado (opt-in)");
+            return;
+        }
+        _ => {}
+    }
+
+    // Motor de regras (placeholder; depois: modelo de ML em /ml).
+    let outcome = rules.evaluate(&event);
+
+    // Regista decisão no audit-decision log (INV-2).
+    let decision_id = decisions.record(&event.event_id, &event.client_id, &outcome);
+
+    let decision = build_decision_proto(
+        &decision_id,
+        &outcome,
+        &format!("audit:{}", decision_id),
+    );
+
+    println!("Decisão registrada:");
+    println!("  decision_id={}", decision.decision_id);
+    println!("  approved={}", decision.approved);
+    println!("  reason={}", decision.reason);
+    println!("  confidence={:.2}", decision.confidence);
+    println!("  audit_log_ref={}", decision.audit_log_ref);
+
+    // --- Requer ação de contenção (dry-run) ---
+    // Só é possível se a decisão foi aprovada.
+    if decision.approved {
+        let req = ContainmentActionRequest {
+            decision_id: decision_id.clone(),
+            action_type: "block_host".into(),
+            target: "10.0.0.1".into(),
+            params: std::collections::HashMap::new(),
+        };
+        match actions.request(&req) {
+            Ok(result) => {
+                println!("Ação de contenção (dry-run):");
+                println!("  action_id={}", result.action_id);
+                println!("  status={}", result.status);
+                println!("  reversible={}", result.reversible);
+                println!("  reversibility_plan={}", result.reversibility_plan);
+            }
+            Err(e) => {
+                eprintln!("erro ao registar ação de contenção: {}", e);
+            }
+        }
+    } else {
+        println!("Decisão não aprovada: sem ação de contenção solicitada.");
+    }
+
+    // Lista as decisões registradas (audit).
+    let decisions_list = decisions.list();
+    println!("\nDecisões auditadas ({}):", decisions_list.len());
+    for d in decisions_list {
+        println!("  decision_id={} event_id={} approved={} confidence={:.2}",
+            d.decision_id, d.event_id, d.approved, d.confidence);
+    }
+}
