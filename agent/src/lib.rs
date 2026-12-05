@@ -10,8 +10,6 @@ pub mod sensors;
 pub mod sender;
 
 use std::sync::Arc;
-use tokio::sync::broadcast;
-use log::{info, warn};
 
 #[derive(Clone)]
 pub struct AgentState {

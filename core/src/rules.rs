@@ -3,7 +3,7 @@
 //!
 //! Substituir mais tarde pela integração com o modelo de ML em /ml.
 
-use crate::prost::fcf::core::v1::{NormalizedEvent, Severity};
+use crate::{NormalizedEvent, Severity};
 use parking_lot::Mutex;
 
 /// Uma regra de deteção.
@@ -23,14 +23,14 @@ impl Default for RuleEngine {
         rules.push(Rule {
             id: "rule-critical-severity".into(),
             kind: None,
-            min_severity: Severity::SeverityCritical,
+            min_severity: Severity::Critical,
             confidence: 0.95,
             weight: 1.0,
         });
         rules.push(Rule {
             id: "rule-dlp-violation".into(),
             kind: Some("dlp_violation".into()),
-            min_severity: Severity::SeverityWarning,
+            min_severity: Severity::Warning,
             confidence: 0.80,
             weight: 0.8,
         });

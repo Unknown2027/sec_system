@@ -8,20 +8,18 @@
 //!   - requerer uma ação de contenção (equivalente ao rpc RequestContainmentAction)
 //!     em modo dry-run
 //!
-//! O servidor gRPC real (tonic) será adicionado quando o código gerado por
-//! `protoc` estiver disponível (ver comentários em src/prost.rs).
+//! Após o caso de teste, arranca um servidor gRPC (tonic) em [::1]:50051.
 
 use fcf_core::{
     config::Config,
     decision::{DecisionStore, build_decision_proto},
-    prost,
     rules::RuleEngine,
     action::ContainmentActionService,
-};
-use prost::fcf::core::v1::{
+    grpc_server,
     NormalizedEvent, ContainmentActionRequest,
 };
 use std::sync::Arc;
+use tokio::runtime::Runtime;
 
 fn main() {
     env_logger::init();
@@ -115,4 +113,16 @@ fn main() {
         println!("  decision_id={} event_id={} approved={} confidence={:.2}",
             d.decision_id, d.event_id, d.approved, d.confidence);
     }
+
+    // --- Arranca o servidor gRPC real (tonic) ---
+    println!("\n--- A iniciar servidor gRPC (tonic) em [::1]:50051 ---");
+    let rt = Runtime::new().expect("falha ao criar runtime tokio");
+    let decisions_srv = Arc::clone(&decisions);
+    let rules_srv = Arc::clone(&rules);
+    let actions_srv = Arc::clone(&actions);
+    rt.block_on(async move {
+        if let Err(e) = grpc_server::serve(decisions_srv, rules_srv, actions_srv).await {
+            eprintln!("servidor gRPC encerrado: {}", e);
+        }
+    });
 }

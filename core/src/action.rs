@@ -3,7 +3,7 @@
 //! Em modo DRY-RUN: apenas regista a decisão e o plano de reversibilidade,
 //! sem executar ações destrutivas.
 
-use crate::prost::fcf::core::v1::{ActionPlanResult, ContainmentActionRequest};
+use crate::{ActionPlanResult, ContainmentActionRequest};
 use crate::decision::DecisionStore;
 use parking_lot::Mutex;
 use std::collections::HashMap;

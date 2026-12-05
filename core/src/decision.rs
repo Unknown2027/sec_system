@@ -2,7 +2,7 @@
 //!
 //! Toda decisão é registada antes de qualquer resposta (INV-2).
 
-use crate::prost::fcf::core::v1::Decision as DecisionProto;
+use crate::Decision as DecisionProto;
 use crate::rules::DecisionOutcome;
 use parking_lot::Mutex;
 use std::collections::HashMap;

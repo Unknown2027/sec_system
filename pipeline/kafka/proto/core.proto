@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package fcf.core.v1;
+
+option go_package = "github.com/fcf/core";
+option java_package = "com.fcf.core";
+option java_outer_classname = "CoreProto";
+
+// ---------------------------------------------------------------------------
+// Core de Deteção e Resposta (FCF Core)
+// ---------------------------------------------------------------------------
+// Este serviço recebe eventos normalizados do pipeline, aplica um motor de
+// regras (placeholder para o modelo de ML) e expõe uma interface de
+// ação de contenção que opera em modo DRY-RUN: apenas regista a decisão
+// e o plano de reversibilidade, sem executar nada destrutivo.
+// ---------------------------------------------------------------------------
+
+service CoreDecisionService {
+  // Recebe um evento normalizado e retorna uma decisão aprovada ou rejeitada,
+  // juntamente com um score de confiança e referência ao audit-decision log.
+  rpc HandleNormalizedEvent(NormalizedEvent) returns (Decision);
+
+  // Interface de "ação de contenção". No dry-run actual, apenas regista
+  // a decisão/plano de reversibilidade. Não executa ações destrutivas.
+  rpc RequestContainmentAction(ContainmentActionRequest) returns (ActionPlanResult);
+}
+
+// ---------------------------------------------------------------------------
+// Mensagens
+// ---------------------------------------------------------------------------
+
+message NormalizedEvent {
+  string event_id = 1;            // UUID ou hash do evento
+  string client_id = 2;           // Identificador do cliente (multi-tenant)
+  string kind = 3;                // "ueba_signal" | "dlp_violation" | "anomaly" | ...
+  string source = 5;              // origem do sensor/telemetria
+  Severity severity = 6;          // INFO | WARNING | CRITICAL
+  map<string, string> attributes = 7; // atributos extra (IP, user, hostname...)
+  string payload = 8;             // JSON ou texto bruto do payload original
+}
+
+enum Severity {
+  SEVERITY_INFO = 0;
+  SEVERITY_WARNING = 1;
+  SEVERITY_CRITICAL = 2;
+}
+
+message Decision {
+  string decision_id = 1;         // UUID da decisão
+  bool approved = 2;              // true = ação aprovada, false = rejeitada
+  string reason = 3;              // texto de decisão (motivo)
+  string matched_rule_id = 4;     // ID da regra correspondente (se houver)
+  float confidence = 5;           // score 0.0..1.0 (placeholder do modelo)
+  string audit_log_ref = 6;       // referência ao audit-decision log
+}
+
+message ContainmentActionRequest {
+  string decision_id = 1;         // deve referenciar uma decisão aprovada
+  string action_type = 2;         // "block_host", "isolate_endpoint", etc.
+  string target = 3;              // host/IP a ser bloqueado ou isolado
+  map<string, string> params = 4; // parâmetros adicionais da ação
+}
+
+message ActionPlanResult {
+  string action_id = 1;           // UUID da ação registada
+  string status = 2;              // sempre "dry_run_recorded"
+  string decision_log_ref = 3;    // referência ao log de decisão
+  bool reversible = 4;            // true: existe plano de reversibilidade
+  string reversibility_plan = 5;  // resumo dos passos de rollback
+}

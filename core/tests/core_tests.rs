@@ -7,7 +7,7 @@
 
 use fcf_core::config::Config;
 use fcf_core::decision::DecisionStore;
-use fcf_core::prost::fcf::core::v1::{ContainmentActionRequest, NormalizedEvent, Severity};
+use fcf_core::{ContainmentActionRequest, NormalizedEvent, Severity};
 use fcf_core::rules::RuleEngine;
 use fcf_core::action::ContainmentActionService;
 use std::collections::HashMap;
@@ -42,7 +42,7 @@ fn test_config_defaults_have_monitoring_disabled() {
 #[test]
 fn test_rule_engine_approves_critical_event() {
     let rules = RuleEngine::default();
-    let outcome = rules.evaluate(&sample_event("anomaly", Severity::SeverityCritical as i32));
+    let outcome = rules.evaluate(&sample_event("anomaly", Severity::Critical as i32));
     assert!(outcome.approved, "evento CRITICAL deve ser aprovado");
     assert!(outcome.confidence > 0.5);
     assert!(outcome.matched_rule_id.is_some());
@@ -52,7 +52,7 @@ fn test_rule_engine_approves_critical_event() {
 fn test_rule_engine_rejects_low_confidence() {
     let rules = RuleEngine::default();
     // INFO sem regra correspondente -> não aprovado.
-    let outcome = rules.evaluate(&sample_event("info_only", Severity::SeverityInfo as i32));
+    let outcome = rules.evaluate(&sample_event("info_only", Severity::Info as i32));
     assert!(!outcome.approved, "evento INFO sem regra não deve ser aprovado");
 }
 
@@ -62,7 +62,7 @@ fn test_decision_is_recorded_in_audit_log() {
     let rules = RuleEngine::default();
     let store = DecisionStore::default();
 
-    let event = sample_event("anomaly", Severity::SeverityCritical as i32);
+    let event = sample_event("anomaly", Severity::Critical as i32);
     let outcome = rules.evaluate(&event);
     let decision_id = store.record(&event.event_id, &event.client_id, &outcome);
 
@@ -79,7 +79,7 @@ fn test_containment_action_is_dry_run() {
     let decisions = Arc::new(DecisionStore::default());
     let service = ContainmentActionService::new(Arc::clone(&decisions));
 
-    let event = sample_event("anomaly", Severity::SeverityCritical as i32);
+    let event = sample_event("anomaly", Severity::Critical as i32);
     let outcome = rules.evaluate(&event);
     let decision_id = decisions.record(&event.event_id, &event.client_id, &outcome);
 

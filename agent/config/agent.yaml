@@ -1,0 +1,48 @@
+# FCF — Configuração de Exemplo do Agente de Endpoint
+#
+# NOTA (INV-1/INV-5): toda a monitorização de utilizadores (UEBA, DLP,
+# análise comportamental) e o tráfego de rede nascem DESATIVADOS.
+# Só se ativam com opt-in explícito e, quando aplicável, registo de consentimento.
+
+agent_id: agent-default-01
+client_id: client-default
+# Referência ao registo de consentimento. "null" ou vazio = sem consentimento.
+consent_ref: "null"
+# Endpoint gRPC do Core (tonic). O core escuta em [::1]:50051 por predefinição.
+# Se a ligação falhar, o agente corre em modo log-only (dry-run).
+core_endpoint: "http://[::1]:50051"
+# Intervalo entre ciclos de recolha (segundos). 0 = executa um único ciclo.
+poll_interval_secs: 10
+# Caminhos observados pelo sensor de ficheiros (criação/alteração).
+# Vazio = sensor de ficheiros inativo.
+watch_paths:
+  - "/tmp"
+
+# Feature flags partilhadas (espelho de /config/feature_flags.yaml,
+# com a forma esperada por fcf_core::config::Config).
+feature_flags:
+  version: "1"
+  monitoring:
+    ueba: false
+    dlp: false
+    network_traffic: false
+  behavioral_analysis:
+    enabled: false
+    model_version: ""
+  threat_scoring:
+    enabled: false
+    model_version: ""
+  active_response:
+    hack_back:
+      enabled: false
+      require_legal_authorization: true
+      scope_allowlist: []
+      token_required: true
+      revocation_policy: "immediate"
+  audit:
+    decision_log_enabled: true
+    ledger_reversibility_enabled: true
+    log_sink: "core/decision_log"
+  reversibility:
+    rollback_on_error: true
+    max_rollback_steps: 5

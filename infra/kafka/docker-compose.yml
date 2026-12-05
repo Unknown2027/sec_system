@@ -1,0 +1,67 @@
+# =============================================================================
+# FCF — Kafka (broker de streaming do pipeline)
+# -----------------------------------------------------------------------------
+# Broker Kafka em modo KRaft (single-node, sem Zookeeper) para desenvolvimento
+# local. Expõe a porta 9092 (host) e 29092 (interior da rede docker).
+#
+# Uso:
+#   cd infra/kafka
+#   docker compose up -d
+#
+# Tópicos criados automaticamente (ver pipeline/kafka/main.go para detalhes):
+#   - events       (eventos brutos normalizados produzidos pelos agentes)
+#   - decisions    (decisões emitidas pelo core, para auditoria/ML)
+# =============================================================================
+version: "3.9"
+
+services:
+  kafka:
+    image: bitnami/kafka:3.7
+    container_name: fcf-kafka
+    hostname: kafka
+    ports:
+      - "9092:9092"      # acesso externo (host)
+      - "29092:29092"    # acesso interno (outros containers)
+    environment:
+      # KRaft (Kafka Raft) — sem Zookeeper
+      KAFKA_CFG_NODE_ID: "1"
+      KAFKA_CFG_PROCESS_ROLES: "broker,controller"
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CFG_LISTENERS: "PLAINTEXT://:29092,CONTROLLER://:9093,EXTERNAL://:9092"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:29092,EXTERNAL://localhost:9092"
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT"
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+      # Desenvolvimento: sem autenticação
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    volumes:
+      - kafka_data:/bitnami/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # ---------------------------------------------------------------------------
+  # Interface web opcional para inspecionar tópicos/mensagens (dev).
+  # Descomente para ativar. Aceda em http://localhost:8080
+  # ---------------------------------------------------------------------------
+  # kafka-ui:
+  #   image: provectuslabs/kafka-ui:latest
+  #   container_name: fcf-kafka-ui
+  #   ports:
+  #     - "8080:8080"
+  #   environment:
+  #     KAFKA_CLUSTERS_0_NAME: fcf-local
+  #     KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+  #   depends_on:
+  #     kafka:
+  #       condition: service_healthy
+
+volumes:
+  kafka_data:
+    driver: local
