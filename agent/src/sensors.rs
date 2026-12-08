@@ -89,7 +89,7 @@ impl EndpointSensorEngine {
     /// Respeita a flag `monitoring.network_traffic` (INV-5): monitorização nasce
     /// DESATIVADA por predefinição e só se recolhe com opt-in explícito.
     pub fn collect_network_telemetry(&mut self) -> Vec<NormalizedEvent> {
-        if !self.state.config.feature_flags.monitoring.network_traffic {
+        if !self.state.config.feature_flags.monitoring.network_traffic.enabled {
             return Vec::new();
         }
 
@@ -168,13 +168,13 @@ impl EndpointSensorEngine {
 
     /// Sensor UEBA (User Entity Behavioral Analysis) — estritamente OPT-IN (INV-1).
     pub fn collect_ueba_telemetry(&self, username: &str, activity: &str) -> Option<NormalizedEvent> {
-        if !self.state.can_monitor_users() {
+        if !self.state.can_monitor_ueba() {
             warn!(
                 "TENTATIVA BLOQUEADA: Sensor UEBA acionado para o utilizador '{}', mas a monitorização \
                  está desativada (flags: ueba={}, dlp={}) ou consentimento em falta (consent_ref={})",
                 username,
-                self.state.config.feature_flags.monitoring.ueba,
-                self.state.config.feature_flags.monitoring.dlp,
+                self.state.config.feature_flags.monitoring.ueba.enabled,
+                self.state.config.feature_flags.monitoring.dlp.enabled,
                 self.state.consent_granted
             );
             return None;

@@ -8,7 +8,8 @@
 //!   - requerer uma ação de contenção (equivalente ao rpc RequestContainmentAction)
 //!     em modo dry-run
 //!
-//! Após o caso de teste, arranca um servidor gRPC (tonic) em [::1]:50051.
+//! Após o caso de teste, arranca um servidor gRPC (tonic).
+//! O endereço de bind vem de `FCF_CORE_BIND_ADDR` (fallback `127.0.0.1:50051`).
 
 use fcf_core::{
     config::Config,
@@ -33,9 +34,22 @@ fn main() {
         }
     };
 
-    let decisions = Arc::new(DecisionStore::default());
+    // Persistência append-only (INV-2): sem sink não há auditoria durável → não arranca.
+    let decisions = match DecisionStore::open(&cfg.audit.log_sink) {
+        Ok(d) => Arc::new(d),
+        Err(e) => {
+            eprintln!("erro fatal: audit log não disponível em '{}': {e}", cfg.audit.log_sink);
+            std::process::exit(1);
+        }
+    };
     let rules = Arc::new(RuleEngine::default());
-    let actions = Arc::new(ContainmentActionService::new(Arc::clone(&decisions)));
+    let actions = match ContainmentActionService::open(Arc::clone(&decisions), &cfg.audit.log_sink) {
+        Ok(a) => Arc::new(a),
+        Err(e) => {
+            eprintln!("erro fatal: ações não persistíveis: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // --- Caso de teste: evento de exemplo (simula entrada via gRPC) ---
     let event = NormalizedEvent {
@@ -49,14 +63,20 @@ fn main() {
     };
 
     // Regra de segurança: se monitorização de utilizadores estiver opt-in
-    // desativada, eventos de ueba/dlp não são processados.
+    // desativada, eventos de ueba/dlp/rede não são processados.
+    // Cobre ambos os nomes UEBA (`ueba_signal` legado e `ueba_behavioral_event`
+    // emitido pelo agente Rust em agent/src/sensors.rs).
     match event.kind.as_str() {
-        "ueba_signal" if !cfg.ueba_enabled() => {
+        "ueba_signal" | "ueba_behavioral_event" if !cfg.ueba_enabled() => {
             eprintln!("monitoramento UEBA está desativado (opt-in)");
             return;
         }
         "dlp_violation" if !cfg.dlp_enabled() => {
             eprintln!("monitoramento DLP está desativado (opt-in)");
+            return;
+        }
+        "network_traffic" if !cfg.network_traffic_enabled() => {
+            eprintln!("monitoramento de rede está desativado (opt-in)");
             return;
         }
         _ => {}
@@ -115,13 +135,19 @@ fn main() {
     }
 
     // --- Arranca o servidor gRPC real (tonic) ---
-    println!("\n--- A iniciar servidor gRPC (tonic) em [::1]:50051 ---");
+    // Bind configurável via FCF_CORE_BIND_ADDR (fallback 127.0.0.1:50051).
+    // Passa a Config já carregada para o serviço (sem defaults hardcoded no handler).
+    println!(
+        "\n--- A iniciar servidor gRPC (tonic) em {} ---",
+        grpc_server::bind_addr_from_env()
+    );
     let rt = Runtime::new().expect("falha ao criar runtime tokio");
     let decisions_srv = Arc::clone(&decisions);
     let rules_srv = Arc::clone(&rules);
     let actions_srv = Arc::clone(&actions);
+    let cfg_srv = Arc::clone(&cfg);
     rt.block_on(async move {
-        if let Err(e) = grpc_server::serve(decisions_srv, rules_srv, actions_srv).await {
+        if let Err(e) = grpc_server::serve(decisions_srv, rules_srv, actions_srv, cfg_srv).await {
             eprintln!("servidor gRPC encerrado: {}", e);
         }
     });

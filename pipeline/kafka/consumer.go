@@ -6,31 +6,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"time"
 
-	"github.com/segmentio/kafka-go"
 	corepb "github.com/fcf/pipeline/kafka/internal/corepb"
+	"github.com/segmentio/kafka-go"
 )
 
 // KafkaConsumer encapsula o leitor Kafka e o forwarder para o Core.
 type KafkaConsumer struct {
-	reader   *kafka.Reader
-	forward  *forwarder
-	topic    string
-	group    string
+	reader  *kafka.Reader
+	forward *forwarder
+	topic   string
+	group   string
 }
 
 // newKafkaConsumer cria um novo consumidor Kafka configurado com o reader
 // (lê do tópico + consumer group) e um forwarder para o Core.
 func newKafkaConsumer(brokers []string, topic, group string, fwd *forwarder) (*KafkaConsumer, error) {
 	reader := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:  brokers,
-		GroupID:  group,
-		Topic:    topic,
-		MinBytes: 10e3, // 10KB
-		MaxBytes: 10e6, // 10MB
+		Brokers:       brokers,
+		GroupID:       group,
+		Topic:         topic,
+		MinBytes:      10e3, // 10KB
+		MaxBytes:      10e6, // 10MB
 		QueueCapacity: 100,
 	})
 
@@ -82,16 +81,16 @@ func (c *KafkaConsumer) run(ctx context.Context) error {
 
 		// Converte para NormalizedEvent (proto) e envia para o Core.
 		pb := corepb.NormalizedEvent{
-			EventId:     event.EventID,
-			ClientId:    event.ClientID,
-			Kind:        event.Kind,
-			Source:      event.Source,
-			Severity:    corepb.Severity(event.Severity),
-			Attributes:  event.Attributes,
-			Payload:     event.Payload,
+			EventId:    event.EventID,
+			ClientId:   event.ClientID,
+			Kind:       event.Kind,
+			Source:     event.Source,
+			Severity:   corepb.Severity(event.Severity),
+			Attributes: event.Attributes,
+			Payload:    event.Payload,
 		}
 
-		decision, err := c.forward.forward(ctx, pb)
+		decision, err := c.forward.forward(ctx, &pb)
 		if err != nil {
 			log.Printf("falha ao encaminhar evento %s para core: %v", event.EventID, err)
 			continue

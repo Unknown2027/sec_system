@@ -27,11 +27,37 @@ impl AgentState {
         }
     }
 
-    /// Verifica se a monitorização de utilizadores (UEBA/DLP) está permitida
-    /// tanto pela configuração global quanto pelo registo de consentimento explícito (INV-1).
-    pub fn can_monitor_users(&self) -> bool {
+    /// Verifica se a monitorização UEBA está permitida (INV-1).
+    ///
+    /// Exige a flag `monitoring.ueba.enabled` E consentimento explícito:
+    /// `consent_ref` válido (não vazio, não `"null"`, não só espaços) e
+    /// `consent_granted`. Ativar apenas DLP **não** autoriza UEBA.
+    pub fn can_monitor_ueba(&self) -> bool {
         let cfg = &self.config.feature_flags;
-        let monitoring_allowed = cfg.monitoring.ueba || cfg.monitoring.dlp;
-        monitoring_allowed && self.consent_granted
+        cfg.monitoring.ueba.enabled
+            && self.consent_granted
+            && consent_ref_is_valid(&self.config.consent_ref)
     }
+
+    /// Verifica se a monitorização DLP está permitida (INV-1).
+    ///
+    /// Exige a flag `monitoring.dlp.enabled` E consentimento explícito
+    /// (mesmas regras de `can_monitor_ueba`). Ativar apenas UEBA **não**
+    /// autoriza DLP.
+    pub fn can_monitor_dlp(&self) -> bool {
+        let cfg = &self.config.feature_flags;
+        cfg.monitoring.dlp.enabled
+            && self.consent_granted
+            && consent_ref_is_valid(&self.config.consent_ref)
+    }
+}
+
+/// Validação estrita de referência de consentimento (INV-1).
+///
+/// Válido apenas se, após `trim`, não for vazio nem `"null"`
+/// (comparação case-insensitive). Espaços em branco e o placeholder
+/// `"null"` (default da config) significam **sem consentimento**.
+pub fn consent_ref_is_valid(consent_ref: &str) -> bool {
+    let trimmed = consent_ref.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("null")
 }

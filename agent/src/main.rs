@@ -30,8 +30,8 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    // Estado do agente (consentimento é opt-in explícito).
-    let consent_granted = cfg.consent_ref != "null" && !cfg.consent_ref.is_empty();
+    // Estado do agente (consentimento é opt-in explícito; validação centralizada).
+    let consent_granted = fcf_agent::consent_ref_is_valid(&cfg.consent_ref);
     let state = AgentState::new(cfg.clone(), cfg.client_id.clone(), consent_granted);
 
     // Inicializa sensores e sender.

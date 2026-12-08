@@ -17,7 +17,6 @@ pub mod decision;
 pub mod rules;
 pub mod action;
 pub mod grpc_server;
-pub mod audit;
 
 // O ficheiro src/prost.rs é mantido como espelho manual de referência
 // (para ambientes sem protoc/tonic-build); não é incluído na árvore de
@@ -28,15 +27,16 @@ use std::sync::Arc;
 /// Estado partilhado do serviço Core.
 pub struct CoreState {
     pub cfg: Arc<config::Config>,
-    pub audit: Arc<audit::AuditLog>,
     pub rules: Arc<rules::RuleEngine>,
+    pub decisions: Arc<decision::DecisionStore>,
 }
 
 impl CoreState {
     pub fn load() -> anyhow::Result<Self> {
         let cfg = Arc::new(config::Config::from_file("config/feature_flags.yaml")?);
-        let audit = Arc::new(audit::AuditLog::default());
         let rules = Arc::new(rules::RuleEngine::default());
-        Ok(CoreState { cfg, audit, rules })
+        // Persistência append-only (INV-2): falha fecha o arranque.
+        let decisions = Arc::new(decision::DecisionStore::open(&cfg.audit.log_sink)?);
+        Ok(CoreState { cfg, rules, decisions })
     }
 }

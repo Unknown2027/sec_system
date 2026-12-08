@@ -7,13 +7,13 @@ import "fmt"
 
 // Event representa um evento bruto tal como chega do tópico Kafka (serializado em JSON).
 type Event struct {
-	EventID   string            `json:"event_id"`
-	ClientID  string            `json:"client_id"`
-	Kind      string            `json:"kind"`
-	Source    string            `json:"source"`
-	Severity  int               `json:"severity"`   // 0=INFO, 1=WARNING, 2=CRITICAL
+	EventID    string            `json:"event_id"`
+	ClientID   string            `json:"client_id"`
+	Kind       string            `json:"kind"`
+	Source     string            `json:"source"`
+	Severity   int               `json:"severity"` // 0=INFO, 1=WARNING, 2=CRITICAL
 	Attributes map[string]string `json:"attributes"`
-	Payload   string            `json:"payload"`
+	Payload    string            `json:"payload"`
 }
 
 // validationError descreve uma falha de validação.
@@ -25,6 +25,26 @@ type validationError struct {
 func (e validationError) Error() string {
 	return fmt.Sprintf("campo inválido %q: %s", e.field, e.msg)
 }
+
+// AllowedKinds é a allowlist explícita de tipos de evento (`kind`) aceites pelo
+// pipeline. Tipos fora desta lista são rejeitados ANTES de chegarem ao Core
+// (INV-2: não poluem o audit-decision log). Manter em sincronia com os
+// produtores: agent (sensors.rs), core (proto/core.proto) e grpc_server.rs.
+var AllowedKinds = map[string]bool{
+	// Emitidos pelo agente Rust (agent/src/sensors.rs)
+	"endpoint_heartbeat":    true,
+	"process_anomaly":       true,
+	"network_traffic":       true,
+	"file_change":           true,
+	"ueba_behavioral_event": true,
+	// Referenciados pelo contrato proto / gate do Core
+	"ueba_signal":   true,
+	"dlp_violation": true,
+	"anomaly":       true,
+}
+
+// IsAllowedKind verifica se kind está na allowlist.
+func IsAllowedKind(kind string) bool { return AllowedKinds[kind] }
 
 // Validate verifica a integridade do evento.
 // Erros:
@@ -41,6 +61,9 @@ func Validate(e Event) error {
 	}
 	if e.Kind == "" {
 		return validationError{"kind", "não pode estar vazio"}
+	}
+	if !IsAllowedKind(e.Kind) {
+		return validationError{"kind", fmt.Sprintf("tipo desconhecido %q (fora da allowlist)", e.Kind)}
 	}
 	if e.Source == "" {
 		return validationError{"source", "não pode estar vazio"}

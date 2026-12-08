@@ -36,6 +36,9 @@ models/artifacts/
 *.parquet
 *.feather
 
+# --- Audit-decision log persistente (core, JSONL append-only) ---
+core/decision_log/
+
 # --- Infra ---
 terraform.tfstate
 terraform.tfstate.*

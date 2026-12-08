@@ -11,7 +11,7 @@ sistema e os envia ao Core via o **schema normalizado do Passo 2**
 | Processos | `collect_system_telemetry()` | `process_anomaly` + `endpoint_heartbeat` | — |
 | Rede | `collect_network_telemetry()` | `network_traffic` (rx/tx por interface) | flag `monitoring.network_traffic` (opt-in) |
 | Ficheiros | `collect_file_telemetry()` | `file_change` (`created`/`modified`) | `watch_paths` configurados |
-| UEBA | `collect_ueba_telemetry()` | `ueba_behavioral_event` | flag `monitoring.ueba`/`dlp` **e** consentimento (INV-1) |
+| UEBA | `collect_ueba_telemetry()` | `ueba_behavioral_event` | flag `monitoring.ueba` **e** consentimento (INV-1) |
 
 `collect_all()` agrega processos + rede + ficheiros num único ciclo.
 
@@ -42,7 +42,7 @@ cargo test
 ```
 src/config.rs   # AgentConfig (agent_id, client_id, consent_ref, core_endpoint,
                 #             poll_interval_secs, watch_paths, feature_flags)
-src/lib.rs      # AgentState + can_monitor_users() (gate INV-1)
+src/lib.rs      # AgentState + can_monitor_ueba()/can_monitor_dlp() (gates INV-1)
 src/sensors.rs  # EndpointSensorEngine + FileSensor (polling leve com std::fs)
 src/sender.rs   # EventSender (gRPC tonic + fallback log-only)
 src/main.rs     # loop de recolha/envio
