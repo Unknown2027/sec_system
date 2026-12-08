@@ -3,10 +3,44 @@
 Este documento descreve a visão sistémica, o fluxo de dados e as fronteiras de confiança do FCF.
 Os detalhes de cada componente estão nos `README.md` respetivos.
 
+## 0. Mapa do monorepo e as quatro camadas de atuação
+
+| Componente | Responsabilidade |
+|---|---|
+| [`/core`](./core) | Núcleo: contrato (`proto/core.proto`), regras, audit-decision log, gating por flags, ledger de reversibilidade. |
+| [`/agent`](./agent) | Agente Rust no endpoint (telemetria + atuadores). `/agents` é apenas um marcador histórico. |
+| [`/pipeline`](./pipeline) | Ingestão Kafka → validação/normalização → enriquecimento → streaming (`/ml`, `/core`). |
+| [`/ml`](./ml) | Scoring de ameaça/UEBA explicável (opt-in). |
+| [`/api`](./api) | Control plane REST/gRPC: auth, flags, auditoria. |
+| [`/dashboard`](./dashboard) | UI SOC: trilho de auditoria, flags, reversibilidade. |
+| [`/forensics`](./forensics) | **Camada 4** — selagem criptográfica, cadeia de custódia, correlação, dossier judicial. |
+| [`/infra`](./infra) | IaC (Docker/K8s/Terraform/CI). |
+| [`/config`](./config) | Feature flags partilhadas (única fonte de verdade). |
+
+**Quatro camadas claras de atuação** (dentro → fora do perímetro):
+
+- **Camada 1 — Defesa e Contenção no Perímetro:** bloqueio (`block_host`), isolamento de endpoint
+  (`isolate_endpoint`), quarentena e captura forense (`capture_forensic_snapshot`). Dentro do
+  perímetro do cliente; sempre com decisão auditada (INV-2) e plano de reversão (INV-3).
+- **Camada 2 — Cyber Deception (Defesa Ativa Interna):** honeypots, canary tokens/files, portas
+  armadilhadas e tarpits **dentro** da rede para atrair, atrasar e identificar atacantes com sinal
+  de alta fidelidade (`canary_id` no evento). Gated por `deception.*` (opt-in, desligado por defeito).
+- **Camada 3 — Contra-Ofensiva Controlada ("hack_back", fora do perímetro):** rastreamento da
+  infraestrutura atacante (`fingerprint_attacker_infra`, `trace_c2_origin`, `active_countermeasure`).
+  **Desligada por defeito** (`active_response.hack_back.enabled: false`) e protegida por
+  `require_legal_authorization`, `scope_allowlist`, token assinado (`legal_authorization_token`),
+  aprovação *human-in-the-loop* (4 olhos em ações críticas), audit-decision log prévio e plano de
+  reversibilidade imediata (`rollback_plan`).
+- **Camada 4 — Perícia Digital, Atribuição e Cadeia de Custódia (`/forensics`):** selagem
+  criptográfica (SHA-256/512 + *ledger* encadeado + WORM/BYOK), correlação interna
+  (MAC/ARP/DHCP/IAM) e externa (trio anti-CGNAT `src_ip + src_port + timestamp_utc_ms`, ASN/abuse,
+  análise estática de artefactos OPSEC) para geração de **Dossier Judicial** e responsabilização
+  criminal dentro da lei.
+
 ## 1. Visão geral
 
 O FCF é composto por um **control plane** (`/api` + `/dashboard`) e um **data plane**
-(`/agents` → `/pipeline` → `/ml`), assentes num **núcleo de domínio** (`/core`) partilhado.
+(`/agent` → `/pipeline` → `/ml`), assentes num **núcleo de domínio** (`/core`) partilhado.
 
 ```
             ┌──────────────────────────────────────────────────────────┐
@@ -18,14 +52,14 @@ O FCF é composto por um **control plane** (`/api` + `/dashboard`) e um **data p
                             │                        │
   ┌─────────────────────────▼────────────────────────▼───────────────────┐
   │                            DATA PLANE                                  │
-  │  /agents ──▶ /pipeline (ingest→normalize→enrich) ──▶ /ml ──▶ /core     │
+  │  /agent  ──▶ /pipeline (ingest→normalize→enrich) ──▶ /ml ──▶ /core     │
   │  (sensores)            (stream)                     (score)  (decisão) │
   └───────────────────────────────────────────────────────────────────────┘
 ```
 
 ## 2. Fluxo de dados (alto nível)
 
-1. **Recolha** — `/agents` recolhem telemetria do perímetro do cliente. Sensores de
+1. **Recolha** — `/agent` recolhe telemetria do perímetro do cliente. Sensores de
    **monitorização de utilizadores** só são instanciados se a flag correspondente estiver `true`.
 2. **Ingestão** — `/pipeline` valida e normaliza para o **modelo de evento canónico** (definido em
    `/core`).
@@ -33,7 +67,7 @@ O FCF é composto por um **control plane** (`/api` + `/dashboard`) e um **data p
 4. **Análise** — `/ml` produz *scores* de anomalia/ameaça **explicáveis**.
 5. **Decisão** — `/core` avalia a `policy` e emite uma **decisão** que é **sempre registada** no
    *audit-decision log* antes de qualquer resposta.
-6. **Resposta** — `/agents` (atuadores) executam a ação. Cada ação tem um **plano de reversão**
+6. **Resposta** — `/agent` (atuadores) executa a ação. Cada ação tem um **plano de reversão**
    inscrito no *ledger* de reversibilidade.
 
 ## 3. Fronteiras de confiança
@@ -69,3 +103,14 @@ funcionalidade de maior risco legal. O FCF aplica defesa em profundidade:
   predefinidos nunca ativam monitorização.
 
 Estes invariantes são aplicados no `/core` e cobertos por testes de contrato nos componentes.
+
+### Invariantes forenses (Camada 4 — `/forensics`)
+
+- **INV-F1 (Imutabilidade):** evidência selada é **append-only/WORM** — nunca editável nem apagável
+  pela aplicação; cada registo referencia o hash do anterior (*ledger* encadeado, SHA-256/512).
+- **INV-F2 (Sincronismo UTC/NTP):** todos os timestamps são UTC epoch-ms (`timestamp_utc_ms`);
+  relógios fora de sincronismo (NTP) invalidam a cadeia de custódia e são registados.
+- **INV-F3 (Seriação):** a ordem do *ledger* é monotónica e verificável — qualquer lacuna ou
+  reordenação é detetável por recomputação dos hashes.
+- **INV-F4 (Segredo externo):** chaves de selagem residem fora da aplicação (BYOK/KMS); o software
+  nunca contém material de assinatura de produção.

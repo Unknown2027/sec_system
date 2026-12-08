@@ -143,5 +143,13 @@ pub fn build_decision_proto(
         matched_rule_id: outcome.matched_rule_id.clone().unwrap_or_default(),
         confidence: outcome.confidence,
         audit_log_ref: audit_log_ref.into(),
+        // Bloco 1: XAI/TTPs/assinatura/tenant. Sem motor ML ainda:
+        // rationale espelha a reason; assinatura fica para a Camada 4
+        // (/forensics, selagem criptográfica) — campo já no contrato.
+        ttps: Vec::new(),
+        rationale: outcome.reason.clone(),
+        decision_signature: String::new(),
+        client_id: String::new(),
+        ..Default::default()
     }
 }

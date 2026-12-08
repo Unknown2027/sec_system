@@ -54,6 +54,7 @@ impl EndpointSensorEngine {
                 "Agente ativo. Total de processos: {}",
                 self.sys.processes().len()
             ),
+            ..Default::default()
         });
 
         // Exemplo: recolher processos de alto uso ou suspeitos (placeholder para deteção)
@@ -77,6 +78,7 @@ impl EndpointSensorEngine {
                     severity: Severity::Critical as i32,
                     attributes: attrs,
                     payload: format!("Processo suspeito detetado: {}", name),
+                    ..Default::default()
                 });
             }
         }
@@ -118,6 +120,7 @@ impl EndpointSensorEngine {
                     "Tráfego na interface {}: rx={} bytes, tx={} bytes",
                     interface, rx, tx
                 ),
+                ..Default::default()
             });
         }
         events
@@ -152,6 +155,7 @@ impl EndpointSensorEngine {
                         change.path.display(),
                         change.size
                     ),
+                    ..Default::default()
                 }
             })
             .collect()
@@ -193,6 +197,7 @@ impl EndpointSensorEngine {
             severity: Severity::Warning as i32,
             attributes: attrs,
             payload: format!("Atividade comportamental de utilizador: {}", activity),
+            ..Default::default()
         })
     }
 }

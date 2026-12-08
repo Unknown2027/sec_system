@@ -39,8 +39,11 @@ integrar como **módulo adicional** em infraestruturas de TI já existentes.
 | [`/ml`](./ml) | Deteção de anomalias, scoring de ameaça e modelos UEBA (opt-in), com explicabilidade. |
 | [`/api`](./api) | *Control plane* REST/gRPC: autenticação, autorização, gestão de flags, auditoria. |
 | [`/dashboard`](./dashboard) | Interface SOC: trilho de auditoria, gestão de flags, controlo de reversibilidade. |
+| [`/forensics`](./forensics) | Perícia digital e cadeia de custódia (Camada 4): selagem SHA-256/ledger encadeado, correlação anti-CGNAT, Dossier Judicial. |
 | [`/infra`](./infra) | IaC: Docker, Kubernetes/Helm, Terraform, segredos, CI/CD. |
 
+As quatro camadas de atuação (contenção no perímetro, deception interna, contra-ofensiva
+controlada e perícia) estão definidas em [`ARCHITECTURE.md`](./ARCHITECTURE.md#-mapa-do-monorepo-e-as-quatro-camadas-de-atuação).
 
 O diretório [`config/`](./config) contém o *schema* e os valores predefinidos das *feature flags*
 partilhadas por todos os componentes.

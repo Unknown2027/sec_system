@@ -32,11 +32,26 @@ service CoreDecisionService {
 message NormalizedEvent {
   string event_id = 1;            // UUID ou hash do evento
   string client_id = 2;           // Identificador do cliente (multi-tenant)
-  string kind = 3;                // "ueba_signal" | "dlp_violation" | "anomaly" | ...
+  string kind = 3;                // "ueba_signal" | "dlp_violation" | "anomaly" | "canary_hit" | ...
   string source = 5;              // origem do sensor/telemetria
   Severity severity = 6;          // INFO | WARNING | CRITICAL
   map<string, string> attributes = 7; // atributos extra (IP, user, hostname...)
   string payload = 8;             // JSON ou texto bruto do payload original
+
+  // --- Campos de rede (Camada 1/2; Bloco 1) ---
+  string src_ip = 9;              // IP de origem (atacante)
+  uint32 src_port = 10;           // porta de origem (anti-CGNAT: trio src_ip+src_port+timestamp)
+  string dst_ip = 11;             // IP de destino (perímetro)
+  uint32 dst_port = 12;           // porta de destino
+  string protocol = 13;           // "tcp" | "udp" | ...
+  int64 timestamp_utc_ms = 14;    // epoch ms UTC (sincronismo NTP — invariante forense)
+
+  // --- Deception (Camada 2) ---
+  string canary_id = 15;          // ID do canary token/file acionado (vazio = não-aplicável)
+  string mac_address = 16;        // MAC associado (correlação interna/DHCP/ARP)
+
+  // --- Perícia (Camada 4) ---
+  string evidence_hash_sha256 = 17; // SHA-256 do artefacto/evidência capturada
 }
 
 enum Severity {
@@ -52,19 +67,34 @@ message Decision {
   string matched_rule_id = 4;     // ID da regra correspondente (se houver)
   float confidence = 5;           // score 0.0..1.0 (placeholder do modelo)
   string audit_log_ref = 6;       // referência ao audit-decision log
+
+  // --- Explicabilidade e integridade (Bloco 1) ---
+  repeated string ttps = 7;       // técnicas/táticas observadas (MITRE ATT&CK, ex.: "T1566.001")
+  string rationale = 8;           // explicação legível (XAI) do porquê da decisão
+  string decision_signature = 9;  // assinatura do decision_id (integridade da decisão)
+  string client_id = 10;          // tenant dono da decisão (multitenancy)
 }
 
 message ContainmentActionRequest {
   string decision_id = 1;         // deve referenciar uma decisão aprovada
-  string action_type = 2;         // "block_host", "isolate_endpoint", etc.
+  string action_type = 2;         // "block_host", "isolate_endpoint", "deploy_canary", "capture_forensic_snapshot", ...
   string target = 3;              // host/IP a ser bloqueado ou isolado
   map<string, string> params = 4; // parâmetros adicionais da ação
+
+  // --- Camada 3: Contra-Ofensiva Controlada (só ativo com flag + token) ---
+  string legal_authorization_token = 5; // token assinado (caso, âmbito, janela, jurisdição)
+  repeated string scope_allowlist = 6;  // alvos juridicamente permitidos
+  string rollback_plan = 7;             // plano de reversão imediata (obrigatório p/ fora do perímetro)
+
+  // --- Camadas 1/2/4 ---
+  string client_id = 8;                 // tenant (validado contra a decisão aprovada)
 }
 
 message ActionPlanResult {
   string action_id = 1;           // UUID da ação registada
-  string status = 2;              // sempre "dry_run_recorded"
+  string status = 2;              // "dry_run_recorded" | "rejected"
   string decision_log_ref = 3;    // referência ao log de decisão
   bool reversible = 4;            // true: existe plano de reversibilidade
   string reversibility_plan = 5;  // resumo dos passos de rollback
+  string client_id = 6;           // tenant dono da ação (multitenancy)
 }

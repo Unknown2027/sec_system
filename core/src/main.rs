@@ -60,6 +60,7 @@ fn main() {
         severity: 2, // CRITICAL
         attributes: std::collections::HashMap::new(),
         payload: "{\"foo\": \"bar\"}".into(),
+        ..Default::default()
     };
 
     // Regra de segurança: se monitorização de utilizadores estiver opt-in
@@ -109,6 +110,7 @@ fn main() {
             action_type: "block_host".into(),
             target: "10.0.0.1".into(),
             params: std::collections::HashMap::new(),
+            ..Default::default()
         };
         match actions.request(&req) {
             Ok(result) => {

@@ -25,6 +25,7 @@ fn sample_event(kind: &str, severity: i32) -> NormalizedEvent {
         severity,
         attributes: HashMap::new(),
         payload: String::new(),
+        ..Default::default()
     }
 }
 
@@ -140,6 +141,7 @@ fn test_containment_action_is_dry_run() {
         action_type: "block_host".into(),
         target: "10.0.0.1".into(),
         params: HashMap::new(),
+        ..Default::default()
     };
 
     let result = service.request(&req).expect("pedido de contenção deve ter sucesso");
@@ -163,6 +165,7 @@ fn test_containment_action_requires_approved_decision() {
         action_type: "block_host".into(),
         target: "10.0.0.1".into(),
         params: HashMap::new(),
+        ..Default::default()
     };
 
     let result = service.request(&req).expect("pedido deve retornar (sem erro fatal)");
@@ -302,6 +305,7 @@ fn test_containment_actions_persist_and_reload() {
             action_type: "block_host".into(),
             target: "10.0.0.2".into(),
             params: HashMap::new(),
+            ..Default::default()
         };
         assert_eq!(svc.request(&req).expect("request").status, "dry_run_recorded");
     }
@@ -349,6 +353,7 @@ fn test_containment_action_records_client_id() {
         action_type: "block_host".into(),
         target: "10.0.0.9".into(),
         params: HashMap::new(),
+        ..Default::default()
     };
     let result = service.request(&req).expect("request");
     assert_eq!(result.status, "dry_run_recorded");

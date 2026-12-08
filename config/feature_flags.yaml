@@ -39,7 +39,20 @@ active_response:
     require_legal_authorization: true
     scope_allowlist: []     # lista de alvos permitidos
     token_required: true
+    human_in_the_loop: true # ações críticas exigem aprovação (4 olhos)
     revocation_policy: "immediate"   # reverter imediatamente se não autorizado
+
+# ---------------------------------------------------------------------------
+# Cyber Deception (Camada 2 — Defesa Ativa Interna)
+# Honeypots, canary tokens/files, portas armadilhadas e tarpits DENTRO do
+# perímetro do cliente. Desligada por defeito (opt-in): sem monitorizar
+# utilizadores — sinal de alta fidelidade para atacantes. Ver ARCHITECTURE.md.
+# ---------------------------------------------------------------------------
+deception:
+  enabled: false                  # opt-in explícito
+  honeypots: false
+  canary_tokens: false
+  tarpit: false
 
 # ---------------------------------------------------------------------------
 # Audit

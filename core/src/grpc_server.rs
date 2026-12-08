@@ -147,6 +147,11 @@ impl CoreDecisionService for CoreDecisionServiceImpl {
         let _decision = match self.decisions.get(&req.decision_id) {
             Some(d) if d.approved && !d.client_id.trim().is_empty() => d,
             _ => {
+                let cid = self
+                    .decisions
+                    .get(&req.decision_id)
+                    .map(|d| d.client_id)
+                    .unwrap_or_default();
                 return Ok(Response::new(ActionPlanResult {
                     action_id: String::new(),
                     status: "rejected".into(),
@@ -156,7 +161,9 @@ impl CoreDecisionService for CoreDecisionServiceImpl {
                         "decisão '{}' não existe ou não foi aprovada",
                         req.decision_id
                     ),
-                }))
+                    client_id: cid,
+                    ..Default::default()
+                }));
             }
         };
 

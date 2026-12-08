@@ -16,9 +16,10 @@
     },
     "behavioral_analysis": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "model_version": { "type": "string" } } },
     "threat_scoring": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "model_version": { "type": "string" } } },
-    "active_response": { "type": "object", "properties": { "hack_back": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "require_legal_authorization": { "type": "boolean" }, "scope_allowlist": { "type": "array", "items": { "type": "string" } }, "token_required": { "type": "boolean" }, "revocation_policy": { "type": "string" } } } } },
+    "active_response": { "type": "object", "properties": { "hack_back": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "require_legal_authorization": { "type": "boolean" }, "scope_allowlist": { "type": "array", "items": { "type": "string" } }, "token_required": { "type": "boolean" }, "human_in_the_loop": { "type": "boolean" }, "revocation_policy": { "type": "string" } } } } },
+    "deception": { "type": "object", "properties": { "enabled": { "type": "boolean" }, "honeypots": { "type": "boolean" }, "canary_tokens": { "type": "boolean" }, "tarpit": { "type": "boolean" } } },
     "audit": { "type": "object", "properties": { "decision_log_enabled": { "type": "boolean" }, "ledger_reversibility_enabled": { "type": "boolean" }, "log_sink": { "type": "string" } } },
     "reversibility": { "type": "object", "properties": { "rollback_on_error": { "type": "boolean" }, "max_rollback_steps": { "type": "integer" } } }
   },
-  "required": ["version", "monitoring", "behavioral_analysis", "threat_scoring", "active_response", "audit", "reversibility"]
+  "required": ["version", "monitoring", "behavioral_analysis", "threat_scoring", "active_response", "deception", "audit", "reversibility"]
 }

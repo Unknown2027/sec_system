@@ -22,4 +22,4 @@
 
 ## Integração
 
-O control plane é consumido por `/dashboard` e `/agents`. Qualquer mudança de flag deve passar por um PR que atualiza o schema e o YAML.
+O control plane é consumido por `/dashboard` e `/agent`. Qualquer mudança de flag deve passar por um PR que atualiza o schema e o YAML.
