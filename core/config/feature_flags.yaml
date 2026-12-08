@@ -3,12 +3,19 @@
 version: "1"
 
 # ---------------------------------------------------------------------------
-# Monitoring de utilizadores (UEBA, DLP)
+# Monitoring de utilizadores (UEBA, DLP, tráfego de rede)
+# Formato canónico: { enabled: bool, consent_record_ref: string|null }
 # ---------------------------------------------------------------------------
 monitoring:
-  ueba: false          # opt-in explícito
-  dlp: false           # opt-in explícito
-  network_traffic: false # opt-in explícito
+  ueba:
+    enabled: false          # opt-in explícito
+    consent_record_ref: null
+  dlp:
+    enabled: false          # opt-in explícito
+    consent_record_ref: null
+  network_traffic:
+    enabled: false          # opt-in explícito
+    consent_record_ref: null
 
 # ---------------------------------------------------------------------------
 # Análise comportamental / UEBA
@@ -33,7 +40,17 @@ active_response:
     require_legal_authorization: true
     scope_allowlist: []     # lista de alvos permitidos
     token_required: true
+    human_in_the_loop: true # ações críticas exigem aprovação (4 olhos)
     revocation_policy: "immediate"   # reverter imediatamente se não autorizado
+
+# ---------------------------------------------------------------------------
+# Cyber Deception (Camada 2 — Defesa Ativa Interna; opt-in, desligada)
+# ---------------------------------------------------------------------------
+deception:
+  enabled: false
+  honeypots: false
+  canary_tokens: false
+  tarpit: false
 
 # ---------------------------------------------------------------------------
 # Audit

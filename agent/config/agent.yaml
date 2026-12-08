@@ -23,9 +23,15 @@ watch_paths:
 feature_flags:
   version: "1"
   monitoring:
-    ueba: false
-    dlp: false
-    network_traffic: false
+    ueba:
+      enabled: false
+      consent_record_ref: null
+    dlp:
+      enabled: false
+      consent_record_ref: null
+    network_traffic:
+      enabled: false
+      consent_record_ref: null
   behavioral_analysis:
     enabled: false
     model_version: ""
@@ -38,7 +44,13 @@ feature_flags:
       require_legal_authorization: true
       scope_allowlist: []
       token_required: true
+      human_in_the_loop: true
       revocation_policy: "immediate"
+  deception:
+    enabled: false
+    honeypots: false
+    canary_tokens: false
+    tarpit: false
   audit:
     decision_log_enabled: true
     ledger_reversibility_enabled: true

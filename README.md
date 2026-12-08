@@ -34,12 +34,13 @@ integrar como **módulo adicional** em infraestruturas de TI já existentes.
 | Componente | Responsabilidade |
 |------------|------------------|
 | [`/core`](./core) | Núcleo de domínio: modelo de eventos, *feature-flag gate*, *policy engine*, **audit-decision log**, *ledger* de reversibilidade. |
-| [`/agents`](./agents) | Sensores e atuadores instalados por cliente. A recolha sensível (UEBA/DLP) é opt-in. |
+| [`/agent`](./agent) | Agente Rust (leve e multiplataforma) que recolhe telemetria do endpoint e envia eventos normalizados ao Core via gRPC. Sensores UEBA/DLP são opt-in (INV-1). |
 | [`/pipeline`](./pipeline) | Ingestão → normalização → enriquecimento → *streaming* de eventos. |
 | [`/ml`](./ml) | Deteção de anomalias, scoring de ameaça e modelos UEBA (opt-in), com explicabilidade. |
 | [`/api`](./api) | *Control plane* REST/gRPC: autenticação, autorização, gestão de flags, auditoria. |
 | [`/dashboard`](./dashboard) | Interface SOC: trilho de auditoria, gestão de flags, controlo de reversibilidade. |
 | [`/infra`](./infra) | IaC: Docker, Kubernetes/Helm, Terraform, segredos, CI/CD. |
+
 
 O diretório [`config/`](./config) contém o *schema* e os valores predefinidos das *feature flags*
 partilhadas por todos os componentes.

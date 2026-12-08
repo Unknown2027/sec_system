@@ -1,48 +1,63 @@
-# /agents — Sensores e Atuadores por Cliente
+# /agent — Agente/Sensores de Endpoint (Rust)
+> **Nota:** esta pasta (`/agents`) é um marcador histórico. A implementação real vive em
+> [`/agent`](../agent/README.md); este ficheiro espelha a sua documentação por compatibilidade.
 
-**Responsabilidade:**
-- Instala e executa **sensores** (UEBA, DLP, telemetria) conforme consentimento.
-- Dispara **atuadores** de resposta quando uma decisão é aprovada.
-- Cada sensor tem um *flag* opt-in no `feature_flags.yaml`.
-- Toda ação tem um **plan de reversão** inscrito no *ledger*.
 
-## Estrutura típica
+Agente **leve e multiplataforma** (Linux/Windows/macOS) que recolhe eventos de
+sistema e os envia ao Core via o **schema normalizado do Passo 2**
+(`fcf_core::NormalizedEvent` = tonic RHOType.of`).
+
+## Sensores
+
+| Sensor | Método | Evento (`kind`) | Gating |
+|--------|--------|-----------------|--------|
+| Processos | `collect_system_telemetry()` | `process_anomaly` + `endpoint_heartbeat` | — |
+| Rede | `collect_network_telemetry()` | `network_traffic` (rx/tx por interface) | flag `monitoring.network_traffic` (opt-in) |
+| Ficheiros | `collect_file_telemetry()` | `file_change` (`created`/`modified`) | `watch_paths` configurados |
+| UEBA | `collect_ueba_telemetry()` | `ueba_behavioral_event` | flag `monitoring.ueba` **e** consentimento (INV-1) |
+
+`collect_all()` agrega processos + rede + ficheiros num único ciclo.
+
+## Envio para o Core
+
+- Cliente gRPC `tonic` (`CoreDecisionServiceClient::handle_normalized_event`).
+- Sem ligação ao Core, o agente opera em **log-only (dry-run)** — nunca falha o ciclo.
+- Endpoint predefinido: `http://[::1]:50051` (ver `core/src/grpc_server.rs`).
+
+## Executar
+
+```bash
+cd agent
+cp config/agent.yaml config/agent.local.yaml   # monitorização fica DESLIGADA
+cargo run -- config/agent.local.yaml
+```
+
+## Build / testes
+
+```bash
+cd agent
+cargo build
+cargo test
+```
+
+## Estrutura
 
 ```
-src/agents/sensors/   # sensores (ex.: sensor_ueba.py)
-src/agents/actuators/ # atuadores (ex.: executor_hack_back.py)
+src/config.rs   # AgentConfig (agent_id, client_id, consent_ref, core_endpoint,
+                #             poll_interval_secs, watch_paths, feature_flags)
+src/lib.rs      # AgentState + can_monitor_ueba()/can_monitor_dlp() (gates INV-1)
+src/sensors.rs  # EndpointSensorEngine + FileSensor (polling leve com std::fs)
+src/sender.rs   # EventSender (gRPC tonic + fallback log-only)
+src/main.rs     # loop de recolha/envio
+tests/          # testes de contrato (incl. opt-in UEBA/rede e sensor de ficheiros)
 ```
 
-## Sensores (exemplo: sensor Ueba)
+## Invariantes
 
-```python
-# sensor_ueba.py
-from core import Event, DecisionLog
-import behavioral_model  # carregado apenas se threat_scoring... (não, é ML)
+- **INV-1**: sem flag `true` + consentimento, nenhum sensor de utilizador recolhe.
+- **INV-5**: todas as flags de monitorização nascem `false` em `config/agent.yaml`.
 
-class UebaSensor:
-    def __init__(self, client_id, consent_id):
-        self.client_id = client_id
-        self.consent_id = consent_id
-        if not self._check_opt_in():
-            return  # sensor não roda
+## Multiplataforma
 
-    @property
-    def enabled(self):
-        return monitoring.uba.enabled and bool(self.consent_id != "null")
-```
-
-**Regra:** O sensor só instancia-se se `monitoring.uba.enabled == true` **E** se houver um `consent_record_ref` válido.
-Se nenhum dos dois estiveres, o sensor não é criado — o subsistema simplesmente não recebe dados.
-
-## Atuadores
-
-Quando `policy.approve(event)`, o actuador recebe o evento e o contexto e pode:
-- Bloquear um serviço externo.
-- Executar um comando de *hack back* (requer token legal + allowlist).
-
-Todo actuador devolve um objeto com `action` e `reversible: true`.
-
-## Invariante
-
-Sem flag `true` + consentimento, o sensor não roda e nenhuma telemetria é enviada.
+`sysinfo` + `std::fs` cobrem Linux/Windows/macOS sem runtime externo. O binário
+não tem dependências de runtime pesadas (apenas tokio/tonic para gRPC).
