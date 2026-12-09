@@ -16,6 +16,7 @@ pub mod config;
 pub mod decision;
 pub mod rules;
 pub mod action;
+pub mod signing;
 pub mod grpc_server;
 
 // O ficheiro src/prost.rs é mantido como espelho manual de referência

@@ -43,7 +43,14 @@ fn main() {
         }
     };
     let rules = Arc::new(RuleEngine::default());
-    let actions = match ContainmentActionService::open(Arc::clone(&decisions), &cfg.audit.log_sink) {
+    // Passo 2: o serviço de ações recebe a Config real (gates de contenção /
+    // deception / triplo fail-closed) e o assinador HMAC de env.
+    let actions = match ContainmentActionService::open_with_config(
+        Arc::clone(&decisions),
+        &cfg.audit.log_sink,
+        Arc::clone(&cfg),
+        fcf_core::signing::DecisionSigner::from_env(),
+    ) {
         Ok(a) => Arc::new(a),
         Err(e) => {
             eprintln!("erro fatal: ações não persistíveis: {e}");

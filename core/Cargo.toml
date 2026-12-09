@@ -15,6 +15,10 @@ serde_yaml = "0.9"
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 
+# Assinatura de decisões / tokens legais (HMAC-SHA256, configurável via env)
+hmac = "0.12"
+sha2 = "0.10"
+
 # Erros tipados
 anyhow = "1"
 

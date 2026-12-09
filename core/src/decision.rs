@@ -25,6 +25,15 @@ pub struct AuditEntry {
     pub reason: String,
     pub matched_rule_id: Option<String>,
     pub confidence: f32,
+    /// Campos do Passo 2 — `default` para JSONL antigos continuarem a carregar.
+    #[serde(default)]
+    pub ttps: Vec<String>,
+    #[serde(default)]
+    pub attack_stage: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub decision_signature: String,
 }
 
 pub struct DecisionStore {
@@ -109,6 +118,10 @@ impl DecisionStore {
             reason: outcome.reason.clone(),
             matched_rule_id: outcome.matched_rule_id.clone(),
             confidence: outcome.confidence,
+            ttps: outcome.ttps.clone(),
+            attack_stage: outcome.attack_stage.clone(),
+            rationale: outcome.rationale.clone(),
+            decision_signature: String::new(), // preenchida pelo chamador via `attach_signature`
         };
         // INV-2: persistir (sync) ANTES de responder. Falha de disco = fail-closed.
         if let Some(sink) = &self.sink {
@@ -128,13 +141,61 @@ impl DecisionStore {
     pub fn get(&self, id: &str) -> Option<AuditEntry> {
         self.entries.lock().get(id).cloned()
     }
+
+    /// Regista com ID e assinatura pré-computados (Req. 3): o chamador gera
+    /// o UUID, assina `decision|id|client|event` e persiste tudo de uma vez —
+    /// a assinatura fica durável no JSONL desde o primeiro write (INV-2).
+    pub fn record_with_id(
+        &self,
+        decision_id: &str,
+        event_id: &str,
+        client_id: &str,
+        outcome: &DecisionOutcome,
+        signature: &str,
+    ) -> String {
+        let id = decision_id.to_string();
+        let entry = AuditEntry {
+            decision_id: id.clone(),
+            event_id: event_id.into(),
+            client_id: client_id.into(),
+            approved: outcome.approved,
+            reason: outcome.reason.clone(),
+            matched_rule_id: outcome.matched_rule_id.clone(),
+            confidence: outcome.confidence,
+            ttps: outcome.ttps.clone(),
+            attack_stage: outcome.attack_stage.clone(),
+            rationale: outcome.rationale.clone(),
+            decision_signature: signature.to_string(),
+        };
+        if let Some(sink) = &self.sink {
+            if let Err(e) = append_jsonl_line(sink, &entry) {
+                panic!("falha ao persistir decisão {id} no audit log (INV-2): {e}");
+            }
+        }
+        self.entries.lock().insert(id.clone(), entry.clone());
+        self.log.lock().push(entry);
+        id
+    }
 }
 
-/// Converte o resultado da regra numa Decision protobuf, registando no log.
+/// Converte o resultado da regra numa Decision protobuf (sem assinatura —
+/// mantida por compatibilidade; preferir `build_decision_proto_signed`).
 pub fn build_decision_proto(
     decision_id: &str,
     outcome: &DecisionOutcome,
     audit_log_ref: &str,
+) -> DecisionProto {
+    build_decision_proto_signed(decision_id, outcome, audit_log_ref, "", "")
+}
+
+/// Como acima, mas com tenant + assinatura HMAC + TTPs/estágio do scorer
+/// (fallback determinístico enquanto ONNX não carrega — Passo 5).
+pub fn build_decision_proto_signed(
+    decision_id: &str,
+    outcome: &DecisionOutcome,
+    audit_log_ref: &str,
+    client_id: &str,
+    signature: &str,
 ) -> DecisionProto {
     DecisionProto {
         decision_id: decision_id.into(),
@@ -143,13 +204,14 @@ pub fn build_decision_proto(
         matched_rule_id: outcome.matched_rule_id.clone().unwrap_or_default(),
         confidence: outcome.confidence,
         audit_log_ref: audit_log_ref.into(),
-        // Bloco 1: XAI/TTPs/assinatura/tenant. Sem motor ML ainda:
-        // rationale espelha a reason; assinatura fica para a Camada 4
-        // (/forensics, selagem criptográfica) — campo já no contrato.
-        ttps: Vec::new(),
-        rationale: outcome.reason.clone(),
-        decision_signature: String::new(),
-        client_id: String::new(),
-        ..Default::default()
+        ttps: outcome.ttps.clone(),
+        rationale: if outcome.rationale.is_empty() {
+            outcome.reason.clone()
+        } else {
+            outcome.rationale.clone()
+        },
+        decision_signature: signature.into(),
+        client_id: client_id.into(),
+        attack_stage: outcome.attack_stage.clone(),
     }
 }

@@ -21,7 +21,9 @@
 - `core/src/decision.rs` — `DecisionStore` + `record(...)` (audit-decision log).
 - Persistência append-only (JSONL, `sync_all`) em `audit.log_sink` (`decisions.jsonl` + `actions.jsonl`), carregada no arranque via `DecisionStore::open` / `ContainmentActionService::open`; `Default` mantém memória (testes).
 - `core/src/action.rs` — `ContainmentActionService` (dry-run actions).
-- `core/src/rules.rs` — `RuleEngine` (placeholder, substitui ML em `/ml`).
+- `core/src/rules.rs` — `RuleEngine` (placeholder, substitui ML em `/ml`) e `ThreatScorer`/`DeterministicScorer` (TTPs/estágio/`rationale`, fallback determinístico; ONNX no Passo 5).
+- `core/src/signing.rs` — `DecisionSigner` (HMAC-SHA256 via `FCF_DECISION_HMAC_KEY`) para assinar/verificar `decision_id`.
+- `core/src/action.rs` — níveis de escalada (defensivo/deception/contra-ofensiva), triplo fail-closed do `hack_back`, token legal HMAC, ledger de reversibilidade (`actions.jsonl`/`rejections.jsonl`/`rollbacks.jsonl`/`forensic_requests.jsonl`) e kill-switch/rollback por ação, decisão ou caso.
 - `Cargo.toml`, `build.rs` — build com `tonic-build` (gRPC proto).
 
 ## Como funciona uma decisão

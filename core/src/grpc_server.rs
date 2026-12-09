@@ -7,13 +7,13 @@
 
 use crate::action::ContainmentActionService;
 use crate::config::Config;
-use crate::decision::{build_decision_proto, DecisionStore};
-use crate::rules::DecisionOutcome;
+use crate::decision::{build_decision_proto_signed, DecisionStore};
+use crate::rules::{DecisionOutcome, DeterministicScorer, RuleEngine, ThreatScorer};
+use crate::signing::DecisionSigner;
 use crate::core_decision_service_server::{
     CoreDecisionService, CoreDecisionServiceServer,
 };
-use crate::{ActionPlanResult, ContainmentActionRequest, Decision, NormalizedEvent};
-use crate::rules::RuleEngine;
+use crate::{ActionPlanResult, ContainmentActionRequest, Decision, NormalizedEvent, RollbackRequest, RollbackResult};
 use std::sync::Arc;
 use tonic::transport::ServerTlsConfig;
 use tonic::{async_trait, Code, Request, Response, Status};
@@ -28,17 +28,33 @@ pub struct CoreDecisionServiceImpl {
     pub actions: Arc<ContainmentActionService>,
     /// Configuração partilhada (feature flags e gating).
     pub cfg: Arc<Config>,
+    /// Scorer de ameaça (trait — ONNX no Passo 5; determinístico por agora).
+    pub scorer: Arc<dyn ThreatScorer>,
+    /// Assinador HMAC de decisões (chave via env `FCF_DECISION_HMAC_KEY`).
+    pub signer: DecisionSigner,
 }
 
 impl CoreDecisionServiceImpl {
-    /// Constrói uma nova instância do serviço.
+    /// Constrói uma nova instância do serviço (scorer determinístico + signer de env).
     pub fn new(
         decisions: Arc<DecisionStore>,
         rules: Arc<RuleEngine>,
         actions: Arc<ContainmentActionService>,
         cfg: Arc<Config>,
     ) -> Self {
-        Self { decisions, rules, actions, cfg }
+        Self::with_scorer(decisions, rules, actions, cfg, Arc::new(DeterministicScorer::default()), DecisionSigner::from_env())
+    }
+
+    /// Como `new`, com scorer/assinador injetados (testes, futuro ONNX).
+    pub fn with_scorer(
+        decisions: Arc<DecisionStore>,
+        rules: Arc<RuleEngine>,
+        actions: Arc<ContainmentActionService>,
+        cfg: Arc<Config>,
+        scorer: Arc<dyn ThreatScorer>,
+        signer: DecisionSigner,
+    ) -> Self {
+        Self { decisions, rules, actions, cfg, scorer, signer }
     }
 
     /// Regista uma recusa por opt-in no audit-decision log (INV-2) e devolve
@@ -50,6 +66,7 @@ impl CoreDecisionServiceImpl {
             reason: reason.clone(),
             matched_rule_id: None,
             confidence: 0.0,
+            ..Default::default()
         };
         let decision_id = self
             .decisions
@@ -71,16 +88,33 @@ impl CoreDecisionServiceImpl {
     /// recusa no `DecisionStore` (`approved=false`, `confidence=0.0`), para
     /// cumprir INV-2 (auditoria antes de qualquer resposta).
     fn ensure_monitoring_allowed(&self, event: &NormalizedEvent) -> Result<(), Status> {
+        // Req. 1: opt-in **e** consentimento válido (enabled + consent_record_ref).
+        let gate = |flag: &crate::config::UserMonitoringFlags, label: &str| -> Result<(), Status> {
+            if !flag.enabled {
+                return Err(self.reject_opt_in(event, &event.kind.clone(), label));
+            }
+            if !self.cfg.consent_valid_for(flag) {
+                let reason = format!("monitoramento {label} sem consent_record_ref válido");
+                let outcome = DecisionOutcome {
+                    approved: false,
+                    reason: reason.clone(),
+                    matched_rule_id: None,
+                    confidence: 0.0,
+                    ..Default::default()
+                };
+                let decision_id = self.decisions.record(&event.event_id, &event.client_id, &outcome);
+                log::warn!(
+                    "evento '{}' rejeitado: consentimento ausente/inválido (decision_id={decision_id}, client_id={})",
+                    event.kind, event.client_id
+                );
+                return Err(Status::new(Code::FailedPrecondition, reason));
+            }
+            Ok(())
+        };
         match event.kind.as_str() {
-            "ueba_signal" | "ueba_behavioral_event" if !self.cfg.ueba_enabled() => {
-                Err(self.reject_opt_in(event, &event.kind.clone(), "UEBA"))
-            }
-            "dlp_violation" if !self.cfg.dlp_enabled() => {
-                Err(self.reject_opt_in(event, "dlp_violation", "DLP"))
-            }
-            "network_traffic" if !self.cfg.network_traffic_enabled() => {
-                Err(self.reject_opt_in(event, "network_traffic", "tráfego de rede"))
-            }
+            "ueba_signal" | "ueba_behavioral_event" => gate(&self.cfg.monitoring.ueba, "UEBA"),
+            "dlp_violation" => gate(&self.cfg.monitoring.dlp, "DLP"),
+            "network_traffic" => gate(&self.cfg.monitoring.network_traffic, "tráfego de rede"),
             _ => Ok(()),
         }
     }
@@ -108,6 +142,7 @@ impl CoreDecisionService for CoreDecisionServiceImpl {
                 reason: reason.into(),
                 matched_rule_id: None,
                 confidence: 0.0,
+                ..Default::default()
             };
             let decision_id = self.decisions.record(&event.event_id, &event.client_id, &outcome);
             log::warn!(
@@ -117,21 +152,41 @@ impl CoreDecisionService for CoreDecisionServiceImpl {
             return Err(Status::invalid_argument(reason));
         }
 
-        // Aplica política de gating (UEBA/DLP/rede desativadas por defeito).
-        // Recusas por opt-in são registadas no audit-decision log antes do erro (INV-2).
+        // Aplica política de gating (UEBA/DLP/rede desativadas por defeito;
+        // desde o Passo 2 exige também consent_record_ref válido — Req. 1).
         self.ensure_monitoring_allowed(&event)?;
 
-        // Motor de regras + score de confiança.
-        let outcome = self.rules.evaluate(&event);
+        // Scoring via trait (fallback determinístico; ONNX no Passo 5).
+        let base = self.rules.evaluate(&event);
+        let assessment = self.scorer.assess(&event);
+        let outcome = DecisionOutcome {
+            ttps: assessment.ttps,
+            attack_stage: assessment.attack_stage,
+            rationale: assessment.rationale,
+            ..base
+        };
 
-        // Regista decisão no audit-decision log (INV-2).
-        let decision_id = self.decisions.record(&event.event_id, &event.client_id, &outcome);
+        // Assina ANTES de registar: a assinatura vincula id+tenant+evento e
+        // fica durável no JSONL desde o primeiro write (Req. 3, INV-2).
+        let decision_id = uuid::Uuid::new_v4().to_string();
+        let signature = self
+            .signer
+            .sign_decision(&decision_id, &event.client_id, &event.event_id)
+            .unwrap_or_default();
+        self.decisions.record_with_id(
+            &decision_id,
+            &event.event_id,
+            &event.client_id,
+            &outcome,
+            &signature,
+        );
 
-        // Converte para protobuf de decisão.
-        let decision = build_decision_proto(
+        let decision = build_decision_proto_signed(
             &decision_id,
             &outcome,
-            &format!("audit:{}", decision_id),
+            &format!("audit:{decision_id}"),
+            &event.client_id,
+            &signature,
         );
 
         Ok(Response::new(decision))
@@ -172,6 +227,17 @@ impl CoreDecisionService for CoreDecisionServiceImpl {
             Status::internal(format!("erro ao registar ação: {e}"))
         })?;
 
+        Ok(Response::new(result))
+    }
+
+    async fn rollback_action(
+        &self,
+        request: Request<RollbackRequest>,
+    ) -> Result<Response<RollbackResult>, Status> {
+        let req = request.into_inner();
+        let result = self.actions.rollback(&req).map_err(|e| {
+            Status::internal(format!("erro ao registar rollback: {e}"))
+        })?;
         Ok(Response::new(result))
     }
 }

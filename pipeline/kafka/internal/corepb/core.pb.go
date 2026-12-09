@@ -250,6 +250,7 @@ type Decision struct {
 	Rationale         string   `protobuf:"bytes,8,opt,name=rationale,proto3" json:"rationale,omitempty"`                                          // explicação legível (XAI) do porquê da decisão
 	DecisionSignature string   `protobuf:"bytes,9,opt,name=decision_signature,json=decisionSignature,proto3" json:"decision_signature,omitempty"` // assinatura do decision_id (integridade da decisão)
 	ClientId          string   `protobuf:"bytes,10,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`                           // tenant dono da decisão (multitenancy)
+	AttackStage       string   `protobuf:"bytes,11,opt,name=attack_stage,json=attackStage,proto3" json:"attack_stage,omitempty"`                  // estágio do ataque (MITRE tactic slug, ex.: "initial-access")
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -350,6 +351,13 @@ func (x *Decision) GetDecisionSignature() string {
 func (x *Decision) GetClientId() string {
 	if x != nil {
 		return x.ClientId
+	}
+	return ""
+}
+
+func (x *Decision) GetAttackStage() string {
+	if x != nil {
+		return x.AttackStage
 	}
 	return ""
 }
@@ -464,6 +472,7 @@ type ActionPlanResult struct {
 	Reversible        bool                   `protobuf:"varint,4,opt,name=reversible,proto3" json:"reversible,omitempty"`                                       // true: existe plano de reversibilidade
 	ReversibilityPlan string                 `protobuf:"bytes,5,opt,name=reversibility_plan,json=reversibilityPlan,proto3" json:"reversibility_plan,omitempty"` // resumo dos passos de rollback
 	ClientId          string                 `protobuf:"bytes,6,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`                            // tenant dono da ação (multitenancy)
+	ForensicRef       string                 `protobuf:"bytes,7,opt,name=forensic_ref,json=forensicRef,proto3" json:"forensic_ref,omitempty"`                   // ref. do pedido forensics (só capture_forensic_snapshot)
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -540,6 +549,159 @@ func (x *ActionPlanResult) GetClientId() string {
 	return ""
 }
 
+func (x *ActionPlanResult) GetForensicRef() string {
+	if x != nil {
+		return x.ForensicRef
+	}
+	return ""
+}
+
+// Pedido de kill-switch/rollback. Exatamente um seletor deve vir preenchido:
+// action_id, decision_id ou case_id (caso legal do token de contra-ofensiva).
+type RollbackRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ActionId      string                 `protobuf:"bytes,1,opt,name=action_id,json=actionId,proto3" json:"action_id,omitempty"`
+	DecisionId    string                 `protobuf:"bytes,2,opt,name=decision_id,json=decisionId,proto3" json:"decision_id,omitempty"`
+	CaseId        string                 `protobuf:"bytes,3,opt,name=case_id,json=caseId,proto3" json:"case_id,omitempty"`
+	ClientId      string                 `protobuf:"bytes,4,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"` // opcional: restringe ao tenant
+	Reason        string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`                     // motivo auditado do rollback
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RollbackRequest) Reset() {
+	*x = RollbackRequest{}
+	mi := &file_core_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RollbackRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RollbackRequest) ProtoMessage() {}
+
+func (x *RollbackRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RollbackRequest.ProtoReflect.Descriptor instead.
+func (*RollbackRequest) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RollbackRequest) GetActionId() string {
+	if x != nil {
+		return x.ActionId
+	}
+	return ""
+}
+
+func (x *RollbackRequest) GetDecisionId() string {
+	if x != nil {
+		return x.DecisionId
+	}
+	return ""
+}
+
+func (x *RollbackRequest) GetCaseId() string {
+	if x != nil {
+		return x.CaseId
+	}
+	return ""
+}
+
+func (x *RollbackRequest) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *RollbackRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type RollbackResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`                            // "rollback_recorded" | "already_rolled_back" | "not_found"
+	RolledBack    int32                  `protobuf:"varint,2,opt,name=rolled_back,json=rolledBack,proto3" json:"rolled_back,omitempty"` // nº de ações revertidas neste pedido
+	Detail        string                 `protobuf:"bytes,3,opt,name=detail,proto3" json:"detail,omitempty"`
+	ActionIds     []string               `protobuf:"bytes,4,rep,name=action_ids,json=actionIds,proto3" json:"action_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RollbackResult) Reset() {
+	*x = RollbackResult{}
+	mi := &file_core_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RollbackResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RollbackResult) ProtoMessage() {}
+
+func (x *RollbackResult) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RollbackResult.ProtoReflect.Descriptor instead.
+func (*RollbackResult) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RollbackResult) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *RollbackResult) GetRolledBack() int32 {
+	if x != nil {
+		return x.RolledBack
+	}
+	return 0
+}
+
+func (x *RollbackResult) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *RollbackResult) GetActionIds() []string {
+	if x != nil {
+		return x.ActionIds
+	}
+	return nil
+}
+
 var File_core_proto protoreflect.FileDescriptor
 
 const file_core_proto_rawDesc = "" +
@@ -569,7 +731,7 @@ const file_core_proto_rawDesc = "" +
 	"\x14evidence_hash_sha256\x18\x11 \x01(\tR\x12evidenceHashSha256\x1a=\n" +
 	"\x0fAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc9\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xec\x02\n" +
 	"\bDecision\x12\x1f\n" +
 	"\vdecision_id\x18\x01 \x01(\tR\n" +
 	"decisionId\x12\x1a\n" +
@@ -584,7 +746,8 @@ const file_core_proto_rawDesc = "" +
 	"\trationale\x18\b \x01(\tR\trationale\x12-\n" +
 	"\x12decision_signature\x18\t \x01(\tR\x11decisionSignature\x12\x1b\n" +
 	"\tclient_id\x18\n" +
-	" \x01(\tR\bclientId\"\xa1\x03\n" +
+	" \x01(\tR\bclientId\x12!\n" +
+	"\fattack_stage\x18\v \x01(\tR\vattackStage\"\xa1\x03\n" +
 	"\x18ContainmentActionRequest\x12\x1f\n" +
 	"\vdecision_id\x18\x01 \x01(\tR\n" +
 	"decisionId\x12\x1f\n" +
@@ -598,7 +761,7 @@ const file_core_proto_rawDesc = "" +
 	"\tclient_id\x18\b \x01(\tR\bclientId\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdd\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x80\x02\n" +
 	"\x10ActionPlanResult\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12(\n" +
@@ -607,14 +770,30 @@ const file_core_proto_rawDesc = "" +
 	"reversible\x18\x04 \x01(\bR\n" +
 	"reversible\x12-\n" +
 	"\x12reversibility_plan\x18\x05 \x01(\tR\x11reversibilityPlan\x12\x1b\n" +
-	"\tclient_id\x18\x06 \x01(\tR\bclientId*J\n" +
+	"\tclient_id\x18\x06 \x01(\tR\bclientId\x12!\n" +
+	"\fforensic_ref\x18\a \x01(\tR\vforensicRef\"\x9d\x01\n" +
+	"\x0fRollbackRequest\x12\x1b\n" +
+	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x1f\n" +
+	"\vdecision_id\x18\x02 \x01(\tR\n" +
+	"decisionId\x12\x17\n" +
+	"\acase_id\x18\x03 \x01(\tR\x06caseId\x12\x1b\n" +
+	"\tclient_id\x18\x04 \x01(\tR\bclientId\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\"\x80\x01\n" +
+	"\x0eRollbackResult\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1f\n" +
+	"\vrolled_back\x18\x02 \x01(\x05R\n" +
+	"rolledBack\x12\x16\n" +
+	"\x06detail\x18\x03 \x01(\tR\x06detail\x12\x1d\n" +
+	"\n" +
+	"action_ids\x18\x04 \x03(\tR\tactionIds*J\n" +
 	"\bSeverity\x12\x11\n" +
 	"\rSEVERITY_INFO\x10\x00\x12\x14\n" +
 	"\x10SEVERITY_WARNING\x10\x01\x12\x15\n" +
-	"\x11SEVERITY_CRITICAL\x10\x022\xc5\x01\n" +
+	"\x11SEVERITY_CRITICAL\x10\x022\x92\x02\n" +
 	"\x13CoreDecisionService\x12L\n" +
 	"\x15HandleNormalizedEvent\x12\x1c.fcf.core.v1.NormalizedEvent\x1a\x15.fcf.core.v1.Decision\x12`\n" +
-	"\x18RequestContainmentAction\x12%.fcf.core.v1.ContainmentActionRequest\x1a\x1d.fcf.core.v1.ActionPlanResultB.\n" +
+	"\x18RequestContainmentAction\x12%.fcf.core.v1.ContainmentActionRequest\x1a\x1d.fcf.core.v1.ActionPlanResult\x12K\n" +
+	"\x0eRollbackAction\x12\x1c.fcf.core.v1.RollbackRequest\x1a\x1b.fcf.core.v1.RollbackResultB.\n" +
 	"\fcom.fcf.coreB\tCoreProtoZ\x13github.com/fcf/coreb\x06proto3"
 
 var (
@@ -630,26 +809,30 @@ func file_core_proto_rawDescGZIP() []byte {
 }
 
 var file_core_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_core_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_core_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_core_proto_goTypes = []any{
 	(Severity)(0),                    // 0: fcf.core.v1.Severity
 	(*NormalizedEvent)(nil),          // 1: fcf.core.v1.NormalizedEvent
 	(*Decision)(nil),                 // 2: fcf.core.v1.Decision
 	(*ContainmentActionRequest)(nil), // 3: fcf.core.v1.ContainmentActionRequest
 	(*ActionPlanResult)(nil),         // 4: fcf.core.v1.ActionPlanResult
-	nil,                              // 5: fcf.core.v1.NormalizedEvent.AttributesEntry
-	nil,                              // 6: fcf.core.v1.ContainmentActionRequest.ParamsEntry
+	(*RollbackRequest)(nil),          // 5: fcf.core.v1.RollbackRequest
+	(*RollbackResult)(nil),           // 6: fcf.core.v1.RollbackResult
+	nil,                              // 7: fcf.core.v1.NormalizedEvent.AttributesEntry
+	nil,                              // 8: fcf.core.v1.ContainmentActionRequest.ParamsEntry
 }
 var file_core_proto_depIdxs = []int32{
 	0, // 0: fcf.core.v1.NormalizedEvent.severity:type_name -> fcf.core.v1.Severity
-	5, // 1: fcf.core.v1.NormalizedEvent.attributes:type_name -> fcf.core.v1.NormalizedEvent.AttributesEntry
-	6, // 2: fcf.core.v1.ContainmentActionRequest.params:type_name -> fcf.core.v1.ContainmentActionRequest.ParamsEntry
+	7, // 1: fcf.core.v1.NormalizedEvent.attributes:type_name -> fcf.core.v1.NormalizedEvent.AttributesEntry
+	8, // 2: fcf.core.v1.ContainmentActionRequest.params:type_name -> fcf.core.v1.ContainmentActionRequest.ParamsEntry
 	1, // 3: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:input_type -> fcf.core.v1.NormalizedEvent
 	3, // 4: fcf.core.v1.CoreDecisionService.RequestContainmentAction:input_type -> fcf.core.v1.ContainmentActionRequest
-	2, // 5: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:output_type -> fcf.core.v1.Decision
-	4, // 6: fcf.core.v1.CoreDecisionService.RequestContainmentAction:output_type -> fcf.core.v1.ActionPlanResult
-	5, // [5:7] is the sub-list for method output_type
-	3, // [3:5] is the sub-list for method input_type
+	5, // 5: fcf.core.v1.CoreDecisionService.RollbackAction:input_type -> fcf.core.v1.RollbackRequest
+	2, // 6: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:output_type -> fcf.core.v1.Decision
+	4, // 7: fcf.core.v1.CoreDecisionService.RequestContainmentAction:output_type -> fcf.core.v1.ActionPlanResult
+	6, // 8: fcf.core.v1.CoreDecisionService.RollbackAction:output_type -> fcf.core.v1.RollbackResult
+	6, // [6:9] is the sub-list for method output_type
+	3, // [3:6] is the sub-list for method input_type
 	3, // [3:3] is the sub-list for extension type_name
 	3, // [3:3] is the sub-list for extension extendee
 	0, // [0:3] is the sub-list for field type_name
@@ -666,7 +849,7 @@ func file_core_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_proto_rawDesc), len(file_core_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   6,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	CoreDecisionService_HandleNormalizedEvent_FullMethodName    = "/fcf.core.v1.CoreDecisionService/HandleNormalizedEvent"
 	CoreDecisionService_RequestContainmentAction_FullMethodName = "/fcf.core.v1.CoreDecisionService/RequestContainmentAction"
+	CoreDecisionService_RollbackAction_FullMethodName           = "/fcf.core.v1.CoreDecisionService/RollbackAction"
 )
 
 // CoreDecisionServiceClient is the client API for CoreDecisionService service.
@@ -33,6 +34,9 @@ type CoreDecisionServiceClient interface {
 	// Interface de "ação de contenção". No dry-run actual, apenas regista
 	// a decisão/plano de reversibilidade. Não executa ações destrutivas.
 	RequestContainmentAction(ctx context.Context, in *ContainmentActionRequest, opts ...grpc.CallOption) (*ActionPlanResult, error)
+	// Kill-switch / rollback por ação, decisão ou caso legal (Ledger de
+	// Reversibilidade). Idempotente; apenas marca o dry-run como revertido.
+	RollbackAction(ctx context.Context, in *RollbackRequest, opts ...grpc.CallOption) (*RollbackResult, error)
 }
 
 type coreDecisionServiceClient struct {
@@ -63,6 +67,16 @@ func (c *coreDecisionServiceClient) RequestContainmentAction(ctx context.Context
 	return out, nil
 }
 
+func (c *coreDecisionServiceClient) RollbackAction(ctx context.Context, in *RollbackRequest, opts ...grpc.CallOption) (*RollbackResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RollbackResult)
+	err := c.cc.Invoke(ctx, CoreDecisionService_RollbackAction_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoreDecisionServiceServer is the server API for CoreDecisionService service.
 // All implementations must embed UnimplementedCoreDecisionServiceServer
 // for forward compatibility.
@@ -73,6 +87,9 @@ type CoreDecisionServiceServer interface {
 	// Interface de "ação de contenção". No dry-run actual, apenas regista
 	// a decisão/plano de reversibilidade. Não executa ações destrutivas.
 	RequestContainmentAction(context.Context, *ContainmentActionRequest) (*ActionPlanResult, error)
+	// Kill-switch / rollback por ação, decisão ou caso legal (Ledger de
+	// Reversibilidade). Idempotente; apenas marca o dry-run como revertido.
+	RollbackAction(context.Context, *RollbackRequest) (*RollbackResult, error)
 	mustEmbedUnimplementedCoreDecisionServiceServer()
 }
 
@@ -88,6 +105,9 @@ func (UnimplementedCoreDecisionServiceServer) HandleNormalizedEvent(context.Cont
 }
 func (UnimplementedCoreDecisionServiceServer) RequestContainmentAction(context.Context, *ContainmentActionRequest) (*ActionPlanResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method RequestContainmentAction not implemented")
+}
+func (UnimplementedCoreDecisionServiceServer) RollbackAction(context.Context, *RollbackRequest) (*RollbackResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method RollbackAction not implemented")
 }
 func (UnimplementedCoreDecisionServiceServer) mustEmbedUnimplementedCoreDecisionServiceServer() {}
 func (UnimplementedCoreDecisionServiceServer) testEmbeddedByValue()                             {}
@@ -146,6 +166,24 @@ func _CoreDecisionService_RequestContainmentAction_Handler(srv interface{}, ctx 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoreDecisionService_RollbackAction_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RollbackRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoreDecisionServiceServer).RollbackAction(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoreDecisionService_RollbackAction_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoreDecisionServiceServer).RollbackAction(ctx, req.(*RollbackRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CoreDecisionService_ServiceDesc is the grpc.ServiceDesc for CoreDecisionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -160,6 +198,10 @@ var CoreDecisionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RequestContainmentAction",
 			Handler:    _CoreDecisionService_RequestContainmentAction_Handler,
+		},
+		{
+			MethodName: "RollbackAction",
+			Handler:    _CoreDecisionService_RollbackAction_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

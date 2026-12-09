@@ -23,6 +23,11 @@ pub struct Config {
     /// `#[serde(default)]`: YAMLs antigos sem a secção continuam válidos.
     #[serde(default)]
     pub deception: DeceptionFlags,
+    /// Contenção (Passo 2): ativos críticos que nunca podem ser alvo de
+    /// `block_ip`/`isolate_endpoint`/`kill_and_quarantine`.
+    /// `#[serde(default)]` para YAMLs antigos sem a secção.
+    #[serde(default)]
+    pub containment: ContainmentFlags,
     pub audit: AuditFlags,
     pub reversibility: ReversibilityFlags,
 }
@@ -90,6 +95,15 @@ pub struct DeceptionFlags {
     pub tarpit: bool,
 }
 
+/// Flags de contenção (nível defensivo). `protected_assets` é uma lista de
+/// IPs/hosts críticos (ex.: controladores de domínio, gateways) — pedidos de
+/// contenção contra estes alvos são sempre recusados e auditados.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ContainmentFlags {
+    #[serde(default)]
+    pub protected_assets: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct AuditFlags {
     pub decision_log_enabled: bool,
@@ -124,6 +138,29 @@ impl Config {
     }
     pub fn hack_back_enabled(&self) -> bool {
         self.active_response.hack_back.enabled
+    }
+
+    /// Consentimento válido: não-`None`, não-vazio, não-espaços, não-"null"
+    /// (mesma semântica de `consent_ref_is_valid` no agente — INV-1).
+    pub fn consent_valid_for(&self, flag: &UserMonitoringFlags) -> bool {
+        consent_ref_is_valid(flag.consent_record_ref.as_deref())
+    }
+
+    /// `true` se `target` é um ativo crítico protegido (nunca conter).
+    pub fn is_protected_asset(&self, target: &str) -> bool {
+        let t = target.trim();
+        self.containment.protected_assets.iter().any(|a| a.trim() == t)
+    }
+}
+
+/// Valida uma referência de consentimento (defesa em profundidade INV-1).
+pub fn consent_ref_is_valid(v: Option<&str>) -> bool {
+    match v {
+        Some(s) => {
+            let t = s.trim();
+            !t.is_empty() && !t.eq_ignore_ascii_case("null")
+        }
+        None => false,
     }
 }
 
@@ -169,6 +206,7 @@ impl Default for Config {
                 canary_tokens: false,
                 tarpit: false,
             },
+            containment: ContainmentFlags::default(),
             audit: AuditFlags {
                 decision_log_enabled: true,
                 ledger_reversibility_enabled: true,
