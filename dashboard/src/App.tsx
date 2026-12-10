@@ -1,19 +1,20 @@
-import { useEffect, useState } from 'react'
-import { api } from './api/client'
-import { Layout } from './components/Layout'
-import type { SectionId } from './components/sections'
-import { Login } from './components/Login'
+import { OverviewScreen } from './features/overview/OverviewScreen'
 import { CounterScreen } from './features/counter/CounterScreen'
 import { DeceptionScreen } from './features/deception/DeceptionScreen'
 import { ForensicsScreen } from './features/forensics/ForensicsScreen'
 import { PostureScreen } from './features/posture/PostureScreen'
 import { TacticalScreen } from './features/tactical/TacticalScreen'
+import { Layout } from './components/Layout'
+import { Login } from './components/Login'
 import { SessionProvider } from './session/SessionContext'
 import { useSession } from './session/sessionContext'
+import { api } from './api/client'
+import type { SectionId } from './components/sections'
+import { useEffect, useState } from 'react'
 
 function Shell() {
   const { identity, mode } = useSession()
-  const [section, setSection] = useState<SectionId>('posture')
+  const [section, setSection] = useState<SectionId>('overview')
   const [healthOk, setHealthOk] = useState<boolean | null>(null)
 
   useEffect(() => {
@@ -36,6 +37,7 @@ function Shell() {
 
   return (
     <Layout section={section} onSection={setSection} healthOk={healthOk}>
+      {section === 'overview' ? <OverviewScreen /> : null}
       {section === 'posture' ? <PostureScreen /> : null}
       {section === 'deception' ? <DeceptionScreen /> : null}
       {section === 'tactical' ? <TacticalScreen /> : null}

@@ -73,7 +73,9 @@ export function TacticalScreen() {
   const [evalError, setEvalError] = useState<string | null>(null)
   const [evaluating, setEvaluating] = useState(false)
 
-  const selected = SIM_INCIDENTS.find((i) => i.id === selectedId) ?? SIM_INCIDENTS[0]
+  const selected = sim
+    ? (SIM_INCIDENTS.find((i) => i.id === selectedId) ?? SIM_INCIDENTS[0])
+    : null
 
   const loadAudit = useCallback(async () => {
     if (sim || !identity) return

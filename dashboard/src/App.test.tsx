@@ -27,32 +27,36 @@ describe('App (smoke)', () => {
     expect(await screen.findByText(/Não foi possível iniciar sessão/)).toBeInTheDocument()
   })
 
-  it('modo SIMULAÇÃO entra sem API e navega pelos 5 ecrãs marcados como simulação', async () => {
+  it('modo SIMULAÇÃO entra sem API e navega por Visão Geral + 5 ecrãs marcados como simulação', async () => {
     const user = userEvent.setup()
     render(<App />)
 
     await user.click(screen.getByRole('button', { name: /Entrar em modo SIMULAÇÃO/ }))
 
-    // Ecrã 1: Postura (estado inicial) com tag de simulação e tenant sintético.
-    expect(await screen.findByRole('heading', { name: /Onboarding e Postura/ })).toBeInTheDocument()
+    // Ecrã inicial: Visão Geral (novo default)
+    expect(await screen.findByRole('heading', { name: /Visão Geral do SOC/ })).toBeInTheDocument()
     expect(screen.getAllByText(/SIMULAÇÃO · dry_run/).length).toBeGreaterThan(0)
+
+    // Ecrã 2: Postura
+    await user.click(screen.getByRole('button', { name: 'Postura & Onboarding' }))
+    expect(await screen.findByRole('heading', { name: /Onboarding e Postura/ })).toBeInTheDocument()
     expect(await screen.findByText('dc01')).toBeInTheDocument()
 
-    // Ecrã 2: Opt-in & Deception
+    // Ecrã 3: Opt-in & Deception
     await user.click(screen.getByRole('button', { name: 'Opt-in & Deception' }))
     expect(await screen.findByRole('heading', { name: /Módulos Opt-in e Cyber Deception/ })).toBeInTheDocument()
 
-    // Ecrã 3: Consola Tática com incidente sintético + XAI
+    // Ecrã 4: Consola Tática com incidente sintético + XAI
     await user.click(screen.getByRole('button', { name: 'Consola Tática' }))
     expect(await screen.findByRole('heading', { name: /Consola Tática de Incidentes/ })).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: /inc-sim-0001/ })).toBeInTheDocument()
 
-    // Ecrã 4: Contra-Ofensiva & Ledger com entrada sintética no ledger
+    // Ecrã 5: Contra-Ofensiva & Ledger com entrada sintética no ledger
     await user.click(screen.getByRole('button', { name: 'Contra-Ofensiva & Ledger' }))
     expect(await screen.findByRole('heading', { name: /Contra-Ofensiva e Ledger/ })).toBeInTheDocument()
     expect(await screen.findByText('act-sim-100')).toBeInTheDocument()
 
-    // Ecrã 5: Perícia com selo de cadeia íntegra (simulação)
+    // Ecrã 6: Perícia & Atribuição
     await user.click(screen.getByRole('button', { name: 'Perícia & Atribuição' }))
     expect(await screen.findByRole('heading', { name: /Perícia/ })).toBeInTheDocument()
     expect(await screen.findByText(/Cadeia ÍNTEGRA/)).toBeInTheDocument()
