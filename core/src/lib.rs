@@ -15,6 +15,7 @@ pub use crate::core_decision_service_server::{CoreDecisionService, CoreDecisionS
 pub mod config;
 pub mod decision;
 pub mod rules;
+pub mod ml_scorer;
 pub mod action;
 pub mod signing;
 pub mod grpc_server;
@@ -30,6 +31,8 @@ pub struct CoreState {
     pub cfg: Arc<config::Config>,
     pub rules: Arc<rules::RuleEngine>,
     pub decisions: Arc<decision::DecisionStore>,
+    /// Scorer de ameaça (Passo 5): ML opt-in ou determinístico.
+    pub scorer: Arc<dyn rules::ThreatScorer>,
 }
 
 impl CoreState {
@@ -38,6 +41,9 @@ impl CoreState {
         let rules = Arc::new(rules::RuleEngine::default());
         // Persistência append-only (INV-2): falha fecha o arranque.
         let decisions = Arc::new(decision::DecisionStore::open(&cfg.audit.log_sink)?);
-        Ok(CoreState { cfg, rules, decisions })
+        // Passo 5: ML só quando threat_scoring.enabled (opt-in); sem
+        // artefactos ⇒ determinístico (nunca falha o arranque).
+        let scorer = ml_scorer::scorer_from_config(cfg.threat_scoring.enabled);
+        Ok(CoreState { cfg, rules, decisions, scorer })
     }
 }

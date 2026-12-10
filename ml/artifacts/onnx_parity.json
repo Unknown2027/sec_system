@@ -1,0 +1,10 @@
+{
+  "scorer_onnx": "threat_scorer.onnx",
+  "stage_onnx": "attack_stage.onnx",
+  "n_sample": 256,
+  "parity_max_abs_diff_scorer": 9.99989084871089e-08,
+  "parity_max_abs_diff_stage": 1.5235682682135376e-07,
+  "parity_ok": true,
+  "example_rationale": "ml score=1.00; fatores: kw_bruteforce (+1.70), kw_failed_logons (+1.70), dst_port_risk (+1.62)",
+  "example_event_id": "evt-c2fce30b2bb4"
+}

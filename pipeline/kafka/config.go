@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // KafkaBroker devolve os brokers configurados (separados por vírgula).
@@ -16,12 +17,59 @@ func KafkaBroker() string {
 	return "localhost:9092"
 }
 
-// KafkaTopic devolve o tópico de eventos.
+// KafkaTopic devolve o tópico de eventos brutos (telemetria).
 func KafkaTopic() string {
 	if v := os.Getenv("FCF_KAFKA_TOPIC"); v != "" {
 		return v
 	}
-	return "events"
+	return "telemetry.raw"
+}
+
+// CorrelatedTopic devolve o tópico de cadeias correlacionadas.
+func CorrelatedTopic() string {
+	if v := os.Getenv("FCF_KAFKA_CORRELATED_TOPIC"); v != "" {
+		return v
+	}
+	return "telemetry.correlated"
+}
+
+// DecisionsTopic devolve o tópico de auditoria de decisões.
+func DecisionsTopic() string {
+	if v := os.Getenv("FCF_KAFKA_DECISIONS_TOPIC"); v != "" {
+		return v
+	}
+	return "decisions"
+}
+
+// ForensicsTopic devolve o tópico de artefactos forenses.
+func ForensicsTopic() string {
+	if v := os.Getenv("FCF_KAFKA_FORENSICS_TOPIC"); v != "" {
+		return v
+	}
+	return "forensics.artifacts"
+}
+
+// CorrelationWindow lê a janela temporal de correlação (segundos).
+func CorrelationWindow() time.Duration {
+	return time.Duration(IntEnv("FCF_CORRELATION_WINDOW_SECS", 900)) * time.Second
+}
+
+// ThreatIntelAllowlist lê as fontes TI permitidas (CSV de hosts).
+func ThreatIntelAllowlist() []string {
+	if v := strings.TrimSpace(os.Getenv("FCF_THREAT_INTEL_ALLOWLIST")); v != "" {
+		return splitCSV(v)
+	}
+	return nil
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // KafkaGroup devolve o consumer group id.

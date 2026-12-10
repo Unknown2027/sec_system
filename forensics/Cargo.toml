@@ -1,0 +1,42 @@
+[package]
+name = "fcf-forensics"
+version = "0.1.0"
+edition = "2021"
+description = "FCF Forensics: cadeia de custódia criptográfica, WORM/BYOK, atribuição e Evidence Bundle (Passo 8)"
+
+[[bin]]
+name = "fcf-forensics"
+path = "src/main.rs"
+
+[features]
+default = []
+# Cliente Kafka real (rdkafka/librdkafka). Sem esta flag o binário corre em
+# modo ficheiro (tail de JSONL DecisionRecord) — mesmo handler de ingestão.
+kafka = ["dep:rdkafka"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hmac = "0.12"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+anyhow = "1"
+parking_lot = "0.12"
+hex = "0.4"
+rand = "0.8"
+
+# Ed25519 (assinatura do ledger/bundle) — chave via FCF_FORENSICS_ED25519_SEED (hex32).
+ed25519-dalek = { version = "2", features = ["std"] }
+# ChaCha20-Poly1305 (envelope encryption AEAD dos blobs em repouso — BYOK).
+chacha20poly1305 = "0.10"
+base64 = "0.22"
+
+# PDF do dossier (asting mínimo, sem dependências nativas).
+printpdf = "0.7"
+
+# Kafka opcional (feature `kafka`): consome decisions/forensics.artifacts.
+rdkafka = { version = "0.36", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

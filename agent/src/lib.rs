@@ -8,6 +8,8 @@
 pub mod config;
 pub mod sensors;
 pub mod sender;
+pub mod actuators;       // <-- novo (Passo 3): Atuador layer dry-run + assinatura
+pub mod deception;       // <-- novo (Passo 3): canary files + tarpit ports
 
 use std::sync::Arc;
 
@@ -49,6 +51,25 @@ impl AgentState {
         cfg.monitoring.dlp.enabled
             && self.consent_granted
             && consent_ref_is_valid(&self.config.consent_ref)
+    }
+
+    /// Verifica se a monitorização de rede está permitida (INV-5).
+    /// Exige a flag `monitoring.network_traffic.enabled` E consentimento explícito
+    /// (mesmas regras de `can_monitor_ueba`).
+    pub fn can_monitor_network(&self) -> bool {
+        let cfg = &self.config.feature_flags;
+        cfg.monitoring.network_traffic.enabled
+            && self.consent_granted
+            && consent_ref_is_valid(&self.config.consent_ref)
+    }
+
+    /// Verifica se o agente pode executar actuadores (assinatura de decisão válida).
+    /// O actuador rejeita imediatamente se o comando não vier com um
+    /// `decision_id` não vazio e uma assinatura HMAC válida gerada pelo Core.
+    /// A verificação criptográfica real é feita no Core; aqui validamos a presença
+    /// dos campos obrigatórios (política de segurança: sem decision_id/assinatura = rejeitado).
+    pub fn can_execute_actuator(&self, decision_id: &str, signature: &[u8]) -> bool {
+        !decision_id.trim().is_empty() && !signature.is_empty()
     }
 }
 

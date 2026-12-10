@@ -361,10 +361,22 @@ pub async fn serve(
         .map_err(|e| anyhow::anyhow!("FCF_CORE_BIND_ADDR inválido '{}': {e}", bind))?;
     let token = auth_token_from_env();
     if token.is_none() {
-        log::warn!("FCF_AUTH_TOKEN não definida: gRPC sem autenticação (apenas dev/local)");
+        // Fail-closed fora de loopback: bind não-local sem Bearer = recusar
+        // servir (loopback é o único modo dev/local explícito).
+        if !addr.ip().is_loopback() {
+            anyhow::bail!(
+                "FCF_AUTH_TOKEN obrigatória para bind não-loopback ({addr}); \
+                 defina FCF_AUTH_TOKEN ou use um bind loopback (dev)"
+            );
+        }
+        log::warn!("FCF_AUTH_TOKEN não definida: gRPC sem autenticação (apenas dev/local loopback)");
     }
+    // Passo 5: scorer ML opt-in (threat_scoring.enabled); sem artefactos o
+    // fallback determinístico é usado — serve() continua a funcionar.
+    let scorer = crate::ml_scorer::scorer_from_config(cfg.threat_scoring.enabled);
+    let signer = crate::signing::DecisionSigner::from_env();
     let svc = CoreDecisionServiceServer::with_interceptor(
-        CoreDecisionServiceImpl::new(decisions, rules, actions, cfg),
+        CoreDecisionServiceImpl { decisions, rules, actions, cfg, scorer, signer },
         auth_interceptor(token),
     );
 

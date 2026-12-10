@@ -90,8 +90,17 @@ fn main() {
         _ => {}
     }
 
-    // Motor de regras (placeholder; depois: modelo de ML em /ml).
-    let outcome = rules.evaluate(&event);
+    // Motor de regras + scorer (Passo 5: ML opt-in via threat_scoring.enabled;
+    // sem a flag ou sem artefactos, determinístico — nunca bloqueia o arranque).
+    let scorer = fcf_core::ml_scorer::scorer_from_config(cfg.threat_scoring.enabled);
+    let assessment = scorer.assess(&event);
+    let base = rules.evaluate(&event);
+    let outcome = fcf_core::rules::DecisionOutcome {
+        ttps: assessment.ttps.clone(),
+        attack_stage: assessment.attack_stage.clone(),
+        rationale: assessment.rationale.clone(),
+        ..base.clone()
+    };
 
     // Regista decisão no audit-decision log (INV-2).
     let decision_id = decisions.record(&event.event_id, &event.client_id, &outcome);

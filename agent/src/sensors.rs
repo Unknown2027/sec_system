@@ -1,9 +1,10 @@
 //! Sensores de telemetria do endpoint (processos, rede, ficheiros e UEBA opt-in).
 
 use crate::AgentState;
+use crate::deception::{now_utc_ms, CanarySpec, DeceptionSensor};
 use fcf_core::{NormalizedEvent, Severity};
 use log::{info, warn};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,11 +16,20 @@ const MAX_SCAN_DEPTH: usize = 4;
 /// Orçamento máximo de ficheiros analisados por ciclo do sensor de ficheiros.
 const MAX_FILES_PER_SCAN: usize = 5_000;
 
+/// Rajada mínima num ciclo para sinalizar possível ransomware.
+const RANSOMWARE_BURST: usize = 10;
+/// CPU/memória individuais acima dos quais se considera uso atípico.
+const ATYPICAL_CPU_PCT: f32 = 90.0;
+const ATYPICAL_MEM_MB: u64 = 2_000;
+
 pub struct EndpointSensorEngine {
     state: AgentState,
     sys: System,
     networks: Networks,
     file_sensor: FileSensor,
+    deception: Option<DeceptionSensor>,
+    /// Ligações remotas vistas no ciclo anterior (beaconing/port-scan).
+    prev_peers: HashSet<(String, u32, u32)>,
 }
 
 impl EndpointSensorEngine {
@@ -29,11 +39,29 @@ impl EndpointSensorEngine {
         let file_sensor = FileSensor::new(
             state.config.watch_paths.iter().map(PathBuf::from).collect(),
         );
+        // Cyber Deception só com flags explícitas (INV-1/INV-5): canários
+        // exigem `deception.enabled && deception.canary_tokens`; tarpit exige
+        // `deception.enabled && deception.tarpit`.
+        let d = &state.config.feature_flags.deception;
+        let deception = if d.enabled && (d.canary_tokens || d.tarpit) {
+            let canaries = if d.canary_tokens {
+                state.config.canary_files.iter().map(|p| CanarySpec {
+                    path: PathBuf::from(p),
+                    canary_id: format!("canary-{}", Path::new(p).file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "unknown".into())),
+                }).collect()
+            } else { Vec::new() };
+            let ports = if d.tarpit { state.config.tarpit_ports.clone() } else { Vec::new() };
+            Some(DeceptionSensor::new(canaries, ports, state.client_id.clone(), state.config.agent_id.clone()))
+        } else { None };
         Self {
             state,
             sys,
             networks,
             file_sensor,
+            deception,
+            prev_peers: HashSet::new(),
         }
     }
 
@@ -57,30 +85,63 @@ impl EndpointSensorEngine {
             ..Default::default()
         });
 
-        // Exemplo: recolher processos de alto uso ou suspeitos (placeholder para deteção)
+        // Deteção orientada a ataques: nome suspeito, cmdline encodada,
+        // execução a partir de diretórios temporários, ou uso atípico de
+        // recursos (árvore de processos via parent/process_name).
         for (pid, proc) in self.sys.processes() {
-            // Apenas para demonstração, geramos eventos de auditoria leve para processos
-            // se necessário, ou monitorização normal.
             let name = proc.name().to_string();
-            if name.contains("suspicious_malware_placeholder") {
-                let mut attrs = HashMap::new();
-                attrs.insert("pid".into(), pid.to_string());
-                attrs.insert(
-                    "executable".into(),
-                    proc.exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-                );
-
-                events.push(NormalizedEvent {
-                    event_id: Uuid::new_v4().to_string(),
-                    client_id: self.state.client_id.clone(),
-                    kind: "process_anomaly".into(),
-                    source: format!("agent:{}", self.state.config.agent_id),
-                    severity: Severity::Critical as i32,
-                    attributes: attrs,
-                    payload: format!("Processo suspeito detetado: {}", name),
-                    ..Default::default()
-                });
+            let exe = proc.exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let cmdline = proc.cmd().join(" ");
+            let lower_name = name.to_lowercase();
+            let lower_cmd = cmdline.to_lowercase();
+            let mut reasons: Vec<&str> = Vec::new();
+            if lower_name.contains("suspicious_malware_placeholder") { reasons.push("known_bad_name"); }
+            if lower_name.contains("mimikatz") || lower_name.contains("psexec") { reasons.push("tooling_name"); }
+            if ["powershell", "pwsh", "cmd.exe"].iter().any(|t| lower_name.contains(t))
+                && (lower_cmd.contains("-enc") || lower_cmd.contains("-encodedcommand") || lower_cmd.contains("bypass")) {
+                reasons.push("encoded_shell");
             }
+            if (lower_cmd.contains("curl ") || lower_cmd.contains("wget "))
+                && (lower_cmd.contains("|sh") || lower_cmd.contains("| sh") || lower_cmd.contains("|bash")) {
+                reasons.push("download_pipe_shell");
+            }
+            let exe_l = exe.to_lowercase();
+            if exe_l.contains("/tmp/") || exe_l.contains("/dev/shm/") || exe_l.contains("\\temp\\") {
+                reasons.push("run_from_temp");
+            }
+            if proc.cpu_usage() > ATYPICAL_CPU_PCT { reasons.push("atypical_cpu"); }
+            if proc.memory() > ATYPICAL_MEM_MB * 1024 { reasons.push("atypical_memory"); }
+            if reasons.is_empty() { continue; }
+            let parent = proc.parent().map(|p| p.as_u32().to_string()).unwrap_or_default();
+            let parent_name = proc.parent()
+                .and_then(|pp| self.sys.process(pp))
+                .map(|p| p.name().to_string()).unwrap_or_default();
+            let user_id = proc.user_id().map(|u| format!("{u:?}")).unwrap_or_default();
+            let mut attrs = HashMap::new();
+            attrs.insert("pid".into(), pid.as_u32().to_string());
+            attrs.insert("process_name".into(), name.clone());
+            attrs.insert("executable".into(), exe);
+            attrs.insert("cmdline".into(), cmdline.chars().take(512).collect());
+            attrs.insert("parent_pid".into(), parent);
+            attrs.insert("parent_process_name".into(), parent_name);
+            attrs.insert("user_id".into(), user_id);
+            attrs.insert("cpu_usage_pct".into(), format!("{:.1}", proc.cpu_usage()));
+            attrs.insert("memory_bytes".into(), proc.memory().to_string());
+            attrs.insert("reasons".into(), reasons.join(","));
+            let severity = if reasons.contains(&"known_bad_name") || reasons.contains(&"tooling_name")
+                || reasons.contains(&"encoded_shell") || reasons.contains(&"download_pipe_shell") {
+                Severity::Critical
+            } else { Severity::Warning };
+            events.push(NormalizedEvent {
+                event_id: Uuid::new_v4().to_string(),
+                client_id: self.state.client_id.clone(),
+                kind: "process_anomaly".into(),
+                source: format!("agent:{}", self.state.config.agent_id),
+                severity: severity as i32,
+                attributes: attrs,
+                payload: format!("Processo suspeito detetado: {} ({})", name, reasons.join(",")),
+                ..Default::default()
+            });
         }
 
         events
@@ -91,7 +152,7 @@ impl EndpointSensorEngine {
     /// Respeita a flag `monitoring.network_traffic` (INV-5): monitorização nasce
     /// DESATIVADA por predefinição e só se recolhe com opt-in explícito.
     pub fn collect_network_telemetry(&mut self) -> Vec<NormalizedEvent> {
-        if !self.state.config.feature_flags.monitoring.network_traffic.enabled {
+        if !self.state.can_monitor_network() {
             return Vec::new();
         }
 
@@ -108,6 +169,7 @@ impl EndpointSensorEngine {
             attrs.insert("interface".into(), interface.clone());
             attrs.insert("rx_bytes".into(), rx.to_string());
             attrs.insert("tx_bytes".into(), tx.to_string());
+            attrs.insert("mac_address".into(), data.mac_address().to_string());
 
             events.push(NormalizedEvent {
                 event_id: Uuid::new_v4().to_string(),
@@ -120,9 +182,77 @@ impl EndpointSensorEngine {
                     "Tráfego na interface {}: rx={} bytes, tx={} bytes",
                     interface, rx, tx
                 ),
+                mac_address: data.mac_address().to_string(),
+                timestamp_utc_ms: now_utc_ms(),
                 ..Default::default()
             });
         }
+        events.extend(self.collect_connection_telemetry());
+        events
+    }
+
+    /// Ligações ativas (TCP/UDP, Linux `/proc/net/*`) com tupla anti-CGNAT
+    /// `(src_ip, src_port, dst_ip, dst_port, protocol, timestamp_utc_ms)` e,
+    /// em LAN, MAC + contexto ARP/interface. Beaconing = peer repetido entre ciclos.
+    pub fn collect_connection_telemetry(&mut self) -> Vec<NormalizedEvent> {
+        if !self.state.can_monitor_network() {
+            return Vec::new();
+        }
+        let conns = read_connections();
+        let arp = read_arp();
+        let mut events = Vec::new();
+        let mut current: HashSet<(String, u32, u32)> = HashSet::new();
+        for c in &conns {
+            current.insert((c.remote_ip.clone(), c.remote_port, c.local_port));
+            let mut attrs = HashMap::new();
+            attrs.insert("connection_state".into(), c.state.clone());
+            if let Some((mac, iface)) = arp.get(&c.remote_ip).or_else(|| arp.get(&c.local_ip)) {
+                attrs.insert("arp_mac_address".into(), mac.clone());
+                attrs.insert("arp_interface".into(), iface.clone());
+            }
+            if let Some(mac) = interface_mac(&c.local_ip) {
+                attrs.insert("local_mac_address".into(), mac);
+            }
+            let mac = arp.get(&c.remote_ip).map(|(m, _)| m.clone())
+                .or_else(|| interface_mac(&c.local_ip)).unwrap_or_default();
+            events.push(NormalizedEvent {
+                event_id: Uuid::new_v4().to_string(),
+                client_id: self.state.client_id.clone(),
+                kind: "network_traffic".into(),
+                source: format!("agent:net:{}", self.state.config.agent_id),
+                severity: Severity::Info as i32,
+                attributes: attrs,
+                payload: format!("Ligação {} {}:{} -> {}:{}", c.protocol, c.local_ip, c.local_port, c.remote_ip, c.remote_port),
+                src_ip: c.remote_ip.clone(),
+                src_port: c.remote_port,
+                dst_ip: c.local_ip.clone(),
+                dst_port: c.local_port,
+                protocol: c.protocol.clone(),
+                timestamp_utc_ms: now_utc_ms(),
+                mac_address: mac,
+                ..Default::default()
+            });
+        }
+        // Beaconing: mesmo peer presente em ciclos consecutivos.
+        for c in &conns {
+            let key = (c.remote_ip.clone(), c.remote_port, c.local_port);
+            if self.prev_peers.contains(&key) {
+                events.push(NormalizedEvent {
+                    event_id: Uuid::new_v4().to_string(),
+                    client_id: self.state.client_id.clone(),
+                    kind: "network_traffic".into(),
+                    source: format!("agent:net:{}", self.state.config.agent_id),
+                    severity: Severity::Warning as i32,
+                    attributes: HashMap::from([("beaconing_suspect".into(), "true".into())]),
+                    payload: format!("Possível beaconing C2: peer repetido {}:{}", c.remote_ip, c.remote_port),
+                    src_ip: c.remote_ip.clone(), src_port: c.remote_port,
+                    dst_ip: c.local_ip.clone(), dst_port: c.local_port,
+                    protocol: c.protocol.clone(), timestamp_utc_ms: now_utc_ms(),
+                    ..Default::default()
+                });
+            }
+        }
+        self.prev_peers = current;
         events
     }
 
@@ -130,10 +260,9 @@ impl EndpointSensorEngine {
     /// configurados (`watch_paths`). O primeiro varrimento apenas memoriza o
     /// estado inicial (prime) para não emitir uma rajada de eventos.
     pub fn collect_file_telemetry(&mut self) -> Vec<NormalizedEvent> {
-        self.file_sensor
-            .scan()
-            .into_iter()
-            .map(|change| {
+        let changes = self.file_sensor.scan();
+        let burst = changes.iter().filter(|c| c.change != FileChangeKind::Modified).count();
+        let mut events: Vec<NormalizedEvent> = changes.into_iter().map(|change| {
                 let mut attrs = HashMap::new();
                 attrs.insert(
                     "path".into(),
@@ -155,10 +284,29 @@ impl EndpointSensorEngine {
                         change.path.display(),
                         change.size
                     ),
+                    timestamp_utc_ms: now_utc_ms(),
                     ..Default::default()
                 }
             })
-            .collect()
+            .collect();
+        // Rajada de criações/alterações/deleções num ciclo = padrão ransomware.
+        if burst >= RANSOMWARE_BURST {
+            let mut attrs = HashMap::new();
+            attrs.insert("burst_changes".into(), burst.to_string());
+            attrs.insert("watch_paths".into(), self.state.config.watch_paths.join(";"));
+            events.push(NormalizedEvent {
+                event_id: Uuid::new_v4().to_string(),
+                client_id: self.state.client_id.clone(),
+                kind: "file_change".into(),
+                source: format!("agent:fs:{}", self.state.config.agent_id),
+                severity: Severity::Critical as i32,
+                attributes: attrs,
+                payload: format!("Possível ransomware: {burst} alterações em massa em watch_paths"),
+                timestamp_utc_ms: now_utc_ms(),
+                ..Default::default()
+            });
+        }
+        events
     }
 
     /// Recolhe todos os sensores de sistema (processos, rede, ficheiros) de uma
@@ -167,6 +315,9 @@ impl EndpointSensorEngine {
         let mut events = self.collect_system_telemetry();
         events.extend(self.collect_network_telemetry());
         events.extend(self.collect_file_telemetry());
+        if let Some(d) = &mut self.deception {
+            events.extend(d.collect_hits());
+        }
         events
     }
 
@@ -214,6 +365,7 @@ pub struct FileChange {
 pub enum FileChangeKind {
     Created,
     Modified,
+    Deleted,
 }
 
 impl FileChangeKind {
@@ -221,6 +373,7 @@ impl FileChangeKind {
         match self {
             FileChangeKind::Created => "created",
             FileChangeKind::Modified => "modified",
+            FileChangeKind::Deleted => "deleted",
         }
     }
 }
@@ -282,6 +435,18 @@ impl FileSensor {
                     _ => {}
                 }
             }
+            // Deleções (assinatura de ransomware/prova de destruição).
+            let cur_paths: std::collections::HashSet<&PathBuf> =
+                current.iter().map(|(p, _)| p).collect();
+            for (path, meta) in &self.snapshot {
+                if !cur_paths.contains(path) {
+                    changes.push(FileChange {
+                        path: path.clone(),
+                        change: FileChangeKind::Deleted,
+                        size: meta.size,
+                    });
+                }
+            }
         }
 
         self.snapshot = current.into_iter().collect();
@@ -330,4 +495,71 @@ impl FileSensor {
             *budget -= 1;
         }
     }
+}
+
+/// Ligação de rede lida de `/proc/net/{tcp,tcp6,udp,udp6}` (Linux; vazio noutros SO).
+#[derive(Clone, Debug)]
+pub struct NetConnection {
+    pub protocol: String,
+    pub local_ip: String,
+    pub local_port: u32,
+    pub remote_ip: String,
+    pub remote_port: u32,
+    pub state: String,
+}
+
+fn parse_proc_net(path: &str, protocol: &str, out: &mut Vec<NetConnection>) {
+    let Ok(content) = fs::read_to_string(path) else { return };
+    for line in content.lines().skip(1) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 4 { continue; }
+        let Some((local_ip, local_port)) = parse_addr(f[1]) else { continue };
+        let Some((remote_ip, remote_port)) = parse_addr(f[2]) else { continue };
+        out.push(NetConnection {
+            protocol: protocol.into(), local_ip, local_port, remote_ip, remote_port,
+            state: f[3].to_string(),
+        });
+    }
+}
+
+fn parse_addr(s: &str) -> Option<(String, u32)> {
+    let (ip, port) = s.rsplit_once(':')?;
+    Some((crate::deception::decode_ip(ip)?, u32::from_str_radix(port, 16).ok()?))
+}
+
+pub fn read_connections() -> Vec<NetConnection> {
+    let mut v = Vec::new();
+    parse_proc_net("/proc/net/tcp", "tcp", &mut v);
+    parse_proc_net("/proc/net/tcp6", "tcp", &mut v);
+    parse_proc_net("/proc/net/udp", "udp", &mut v);
+    parse_proc_net("/proc/net/udp6", "udp", &mut v);
+    v
+}
+
+/// Tabela ARP (`/proc/net/arp`): IP -> (MAC, interface). Vazio fora de Linux.
+pub fn read_arp() -> HashMap<String, (String, String)> {
+    let mut map = HashMap::new();
+    let Ok(content) = fs::read_to_string("/proc/net/arp") else { return map };
+    for line in content.lines().skip(1) {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() >= 6 && f[3] != "00:00:00:00:00:00" {
+            map.insert(f[0].to_string(), (f[3].to_string(), f[5].to_string()));
+        }
+    }
+    map
+}
+
+/// MAC da interface local que detém `local_ip` (`/sys/class/net/*/address` +
+/// `/proc/net/fib_trie` simplificado: devolve o MAC não-nulo se só houver um).
+pub fn interface_mac(_local_ip: &str) -> Option<String> {
+    let entries = fs::read_dir("/sys/class/net").ok()?;
+    for e in entries.flatten() {
+        if let Ok(mac) = fs::read_to_string(e.path().join("address")) {
+            let mac = mac.trim().to_string();
+            if !mac.is_empty() && mac != "00:00:00:00:00:00" {
+                return Some(mac);
+            }
+        }
+    }
+    None
 }

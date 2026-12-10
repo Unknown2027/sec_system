@@ -116,12 +116,29 @@ func waitReady(_ string, conn *grpc.ClientConn) error {
 	return nil
 }
 
+// ctxWithAuth acrescenta o Bearer FCF_AUTH_TOKEN ao contexto de saída
+// (vazio = sem autenticação, apenas dev/local). Todas as chamadas gRPC ao
+// Core devem passar por aqui — o Core rejeita Unauthenticated o resto.
+func (f *forwarder) ctxWithAuth(ctx context.Context) context.Context {
+	if f.token == "" {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+f.token)
+}
+
+// requestContainmentAction despacha uma ação de contenção autenticada.
+func (f *forwarder) requestContainmentAction(ctx context.Context, in *corepb.ContainmentActionRequest) (*corepb.ActionPlanResult, error) {
+	return f.client.RequestContainmentAction(f.ctxWithAuth(ctx), in)
+}
+
+// rollbackAction executa rollback autenticado de uma ação registada.
+func (f *forwarder) rollbackAction(ctx context.Context, in *corepb.RollbackRequest) (*corepb.RollbackResult, error) {
+	return f.client.RollbackAction(f.ctxWithAuth(ctx), in)
+}
+
 // forward encaminha um evento validado para o core, registra a decisão e retorna o resultado.
 func (f *forwarder) forward(ctx context.Context, e *corepb.NormalizedEvent) (*corepb.Decision, error) {
-	if f.token != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+f.token)
-	}
-	resp, err := f.client.HandleNormalizedEvent(ctx, e)
+	resp, err := f.client.HandleNormalizedEvent(f.ctxWithAuth(ctx), e)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao encaminhar evento %s para core: %w", e.EventId, err)
 	}

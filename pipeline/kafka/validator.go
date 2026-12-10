@@ -6,14 +6,44 @@ package main
 import "fmt"
 
 // Event representa um evento bruto tal como chega do tópico Kafka (serializado em JSON).
+// Espelha fcf.core.v1.NormalizedEvent (core/proto/core.proto).
 type Event struct {
-	EventID    string            `json:"event_id"`
-	ClientID   string            `json:"client_id"`
-	Kind       string            `json:"kind"`
-	Source     string            `json:"source"`
-	Severity   int               `json:"severity"` // 0=INFO, 1=WARNING, 2=CRITICAL
-	Attributes map[string]string `json:"attributes"`
-	Payload    string            `json:"payload"`
+	EventID            string            `json:"event_id"`
+	ClientID           string            `json:"client_id"`
+	Kind               string            `json:"kind"`
+	Source             string            `json:"source"`
+	Severity           int               `json:"severity"` // 0=INFO, 1=WARNING, 2=CRITICAL
+	Attributes         map[string]string `json:"attributes"`
+	Payload            string            `json:"payload"`
+	SrcIP              string            `json:"src_ip,omitempty"`
+	SrcPort            uint32            `json:"src_port,omitempty"`
+	DstIP              string            `json:"dst_ip,omitempty"`
+	DstPort            uint32            `json:"dst_port,omitempty"`
+	Protocol           string            `json:"protocol,omitempty"`
+	TimestampUtcMs     int64             `json:"timestamp_utc_ms,omitempty"`
+	CanaryID           string            `json:"canary_id,omitempty"`
+	MacAddress         string            `json:"mac_address,omitempty"`
+	EvidenceHashSha256 string            `json:"evidence_hash_sha256,omitempty"`
+}
+
+// HostKey devolve a chave de correlação por entidade: src_ip (atacante/host),
+// caindo para dst_ip e depois para o atributo host/hostname.
+func (e Event) HostKey() string {
+	if e.SrcIP != "" {
+		return e.SrcIP
+	}
+	if e.DstIP != "" {
+		return e.DstIP
+	}
+	if e.Attributes != nil {
+		if h := e.Attributes["host"]; h != "" {
+			return h
+		}
+		if h := e.Attributes["hostname"]; h != "" {
+			return h
+		}
+	}
+	return ""
 }
 
 // validationError descreve uma falha de validação.
@@ -41,6 +71,8 @@ var AllowedKinds = map[string]bool{
 	"ueba_signal":   true,
 	"dlp_violation": true,
 	"anomaly":       true,
+	// Camada 2 — Cyber Deception (agent/src/deception.rs, Passo 3)
+	"canary_hit": true,
 }
 
 // IsAllowedKind verifica se kind está na allowlist.

@@ -18,6 +18,13 @@ poll_interval_secs: 10
 watch_paths:
   - "/tmp"
 
+# Cyber Deception (Passo 3): só recolhe com feature_flags.deception ligada.
+# Vazio = sem canários/portas armadilhadas (INV-5).
+canary_files: []
+tarpit_ports: []
+# Atuadores nascem em dry-run (planos de rollback, sem execução destrutiva).
+actuators_dry_run: true
+
 # Feature flags partilhadas (espelho de /config/feature_flags.yaml,
 # com a forma esperada por fcf_core::config::Config).
 feature_flags:

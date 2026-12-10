@@ -1,0 +1,7 @@
+numpy>=2.0
+scikit-learn>=1.5
+onnx>=1.16
+onnxruntime>=1.18
+skl2onnx>=1.17
+onnxconverter-common>=1.14
+pytest>=8.0

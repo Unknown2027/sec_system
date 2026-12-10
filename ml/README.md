@@ -1,29 +1,45 @@
-# /ml — Machine Learning
+# /ml — Machine Learning (Passo 5)
 
 **Responsabilidade:**
-- Treina e serve modelos de detecção de anomalias/ameaça (UEBA).
-- Produz **scores de ameaça** com explicabilidade.
-- Todos os modelos são **opt-in** (flag `threat_scoring.enabled`).
+- Pipeline completo de dados sintéticos → treino → avaliação → exportação ONNX.
+- Dois modelos complementares com **explicabilidade (XAI)** consumida pelo Core Rust.
+- Todos os modelos são **opt-in** (`threat_scoring.enabled` no Core).
+
+**Contrato de features:** `schemas/feature_contract.json` — 42 features derivadas de
+`fcf.core.v1.NormalizedEvent` + correlação do Passo 4 (ordem estável entre Python e Rust).
+
+## Pipeline
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python src/generate_dataset.py --n 4000 --seed 42   # data/dataset.jsonl
+.venv/bin/python src/train.py                                # artifacts/metrics.json + models.pkl
+.venv/bin/python src/export_onnx.py                          # artifacts/*.onnx + onnx_parity.json
+.venv/bin/python src/export_coefficients.py                  # artifacts/coefficients.json
+.venv/bin/python -m pytest tests/ -q                         # 7 testes
+```
 
 ## Modelos
 
-| Modelo | Descrição |
-|--------|-----------|
-| `model_ueba_v1` | Detecção de comportamento anómalo de utilizadores. |
-| `model_threat_score` | Scoring global de ameaça (score 0–100). |
+| Modelo | Descrição | Exportado |
+|--------|-----------|-----------|
+| Modelo 1a | Isolation Forest (anomalia não-supervisionada, só benigno) | Python apenas |
+| Modelo 1b | LogReg multinomial → estágio/TTPs MITRE | `attack_stage.onnx` |
+| Modelo 2 | LogReg binário → score 0.0–1.0 + nível de resposta | `threat_scorer.onnx` |
 
-## Execução
+Níveis de resposta: `observe`, `deception_tarpit`, `contain_perimeter`,
+`escalate_authorized_active_response` (regra score+estágio+canary, partilhada com o Core).
 
-```python
-# Predict via API
-prediction = http.post("/api/ml/predict", json={"event": event})
-# response: {"score": 87, "rationale": "...", "confidence": 0.92}
-```
+## Integração no Core (Rust)
 
-A resposta inclui `rationale` extraído do modelo, que é registrado no `core/decision_log`.
+- `core/src/ml_scorer.rs`: extração idêntica ao Python + `MlThreatScorer` na trait `ThreatScorer`.
+- **ONNX real** com `--features ml-onnx` (tract-onnx) quando `artifacts/*.onnx` existem.
+- **Fallback determinístico**: reconstrução logística de `coefficients.json`; sem artefactos ⇒ regras.
+- O `rationale` XAI (top features + contribuições logit) é gravado no audit-decision log.
 
 ## Regras
 
 - Sem `threat_scoring.enabled == true`, nenhum modelo é carregado nem predições geradas.
-- Modelos só podem ser atualizados após aprovação do operador (via `core/decision_log`).
-- Todas as inferências são auditáveis e reversíveis (ledger).
+- O dataset sintético é balanceado e reproduzível (seed); **não** usar em produção sem dados reais.
+- Paridade ONNX exigida < 1e-5 (`artifacts/onnx_parity.json`) antes de promover artefactos.
+- Todas as inferências são auditáveis (rationale no `core/decision_log`).

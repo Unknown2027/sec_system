@@ -90,8 +90,7 @@ fn test_file_sensor_detects_created_and_modified() {
     let dir = env::temp_dir().join(format!("fcf-agent-fs-{}", Uuid::new_v4()));
     fs::create_dir_all(&dir).expect("criar diretório de teste");
 
-    let mut cfg = AgentConfig::default();
-    cfg.watch_paths = vec![dir.to_string_lossy().into_owned()];
+    let cfg = AgentConfig { watch_paths: vec![dir.to_string_lossy().into_owned()], ..Default::default() };
     let state = AgentState::new(cfg, "client-test".into(), false);
     let mut engine = EndpointSensorEngine::new(state);
 

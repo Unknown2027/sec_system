@@ -1,19 +1,81 @@
-# /dashboard — Interface SOC (Web UI)
+# FCF Dashboard — Centro de Comando SOC
 
-**Responsabilidade:**
-- Trilho de auditoria interativa (decisões, flags, ledger).
-- Controlo visual de flags (opt-in/off).
-- Notificações de ações executadas (com plano de reversão).
-- Visualização de scores de ameaça (ML).
+SPA React 19 + TypeScript estrito + Vite 8 + Tailwind CSS 4 que consome **apenas**
+o Control Plane Go (`/api/v1`, `:8086`). Não fala com o `fcf-core` diretamente.
 
-## Painéis
+- **REAL**: dados vêm da API; toda a autorização vive no servidor (RBAC por papel,
+  Gate Jurídico para contra-ofensiva, isolamento por `client_id` do JWT). A UI nunca
+  mostra dados fabricados em modo REAL.
+- **SIMULAÇÃO** (`dry_run` visual): entra sem API nem JWT e exercita os fluxos
+  (timeline, XAI, ledger, forensics) com dados sintéticos de `src/sim/simData.ts` —
+  cada ecrã mostra a etiqueta `SIMULAÇÃO · dry_run` e nada é enviado à rede.
 
-- **Dashboard principal** — visão geral de ameaças e scores.
-- **Tabela de eventos recentes** — com status de monitorização.
-- **Painel de flags** — controle de opt-in/off.
-- **Ledger de reversibilidade** — histórico de ações e seus planos de rollback.
+## Arranque
 
-## Conformidade
+```bash
+npm install
+npm run dev        # http://localhost:5173 (proxy /api → 127.0.0.1:8086)
+```
 
-- Todas as alterações na UI refletem o estado do `core/decision_log`.
-- Não há alteração de flags diretamente na UI; fazem-se via API (`/api/v1/flags/update`).
+Em dev, o browser fala com `/api` na mesma origem (sem CORS); o proxy lê
+`VITE_API_PROXY_TARGET` (defeito `http://127.0.0.1:8086`). Em produção,
+`VITE_API_BASE_URL` aponta diretamente para a API (que serve com CORS).
+
+Arrancar a API (secrets só via ambiente; sem `FCF_JWT_SECRET` tudo rejeita):
+
+```bash
+cd ../api
+export FCF_JWT_SECRET=...             # HS256 dos JWT de acesso (IdP)
+export FCF_LEGAL_ED25519_SEED=<hex32> # chave de emissão dos tokens legais
+export FCF_DECISION_HMAC_KEY=...      # mesma chave do Core (token per-ação)
+export CORE_GRPC_ADDR=127.0.0.1:50051 # opcional; vazio = fail-closed
+export FCF_FORENSICS_DIR=core/decision_log
+export FCF_API_ADDR=:8086
+go run ./cmd/fcf-api
+```
+
+## Login
+
+Aceda com um **JWT (HS256)** cujas claims `sub`, `client_id`, `role` e `exp` sejam
+válidas (o `role` deve ser um dos papéis da API; `mfa=true` é exigido para
+`/forensics` quando não se é `forensic_investigator`). O token fica em
+`localStorage` (`fcf-dashboard-jwt`) e é validado na abertura. Para exercitar a UI
+sem backend, use **«Entrar em modo SIMULAÇÃO»**.
+
+## Os 5 ecrãs
+
+| Ecrã | O que faz |
+|---|---|
+| **Postura & Onboarding** | jurisdição, ativos protegidos (imunes a contenção), nível de automação (`observe`/`dry_run`/`auto_contain`) |
+| **Opt-in & Deception** | módulos `ueba`/`dlp`/`network_traffic` (INV-1: ativar exige registo de consentimento) + canaries/tarpits |
+| **Consola Tática** | incidentes com timeline kill-chain, avaliação de política (XAI: `ml_score>0.85 && canary_touch`) e trilha de auditoria |
+| **Contra-Ofensiva & Ledger** | aprovação dupla (4 olhos) → token legal Ed25519 → despacho; ledger de ações pendentes com TTL, reversão e kill-switch |
+| **Perícia & Atribuição** | casos forenses, verificação da cadeia de custódia, trio anti-CGNAT `(src_ip, src_port, timestamp_utc_ms)`, alerta ao ISP e bundle de evidência |
+
+## Scripts
+
+```bash
+npm run dev     # desenvolvimento (HMR)
+npm run build   # typecheck estrito (tsc -b) + build de produção → dist/
+npm run lint    # ESLint (react-hooks/react-refresh)
+npm test        # Vitest + Testing Library (17 testes)
+```
+
+## Estrutura
+
+```
+src/
+  api/        client.ts (fetch + JWT) · types.ts (espelho dos DTOs Go)
+  components/ Layout, Login, ui.tsx (primitivos), sections.ts
+  features/   posture/ deception/ tactical/ counter/ forensics/
+  lib/        domain.ts (regras puras) · format.ts (cx/fmtMs/fmtAgo)
+  session/    sessionContext.ts (contexto+hook) · SessionContext.tsx (provider)
+  sim/        simData.ts (dados sintéticos de SIMULAÇÃO)
+```
+
+## Notas de segurança
+
+- O browser limita-se a **apresentar**; qualquer bypass é recusado e auditado pela API.
+- Em modo REAL, um `client_id` divergente do JWT é rejeitado (403) pelo servidor.
+- Os dados de `sim/` são sintéticos, marcados «SIMULAÇÃO» e nunca saem do browser.
+- Verificação local da API: `cd ../api && GOPROXY=off go test ./...`.

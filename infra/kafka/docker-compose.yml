@@ -8,9 +8,12 @@
 #   cd infra/kafka
 #   docker compose up -d
 #
-# Tópicos criados automaticamente (ver pipeline/kafka/main.go para detalhes):
-#   - events       (eventos brutos normalizados produzidos pelos agentes)
-#   - decisions    (decisões emitidas pelo core, para auditoria/ML)
+# Tópicos criados automaticamente na primeira publicação/leitura
+# (auto.create.topics.enable) e/ou pelo job init-topics abaixo:
+#   - telemetry.raw       (eventos brutos validados dos agentes)
+#   - telemetry.correlated(cadeias de correlação do pipeline)
+#   - decisions           (decisões do core: auditoria/ML/forensics)
+#   - forensics.artifacts (artefactos/pedidos forenses)
 # =============================================================================
 version: "3.9"
 
@@ -41,10 +44,22 @@ services:
     volumes:
       - kafka_data:/bitnami/kafka
     healthcheck:
+
+
       test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list"]
       interval: 10s
       timeout: 10s
       retries: 10
+
+  # Cria explicitamente os 4 tópicos do Passo 4 (idempotente: --if-not-exists).
+  init-topics:
+    image: bitnami/kafka:3.7
+    container_name: fcf-kafka-init-topics
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["bash", "-c", "for t in telemetry.raw telemetry.correlated decisions forensics.artifacts; do kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic $$t --partitions 3 --replication-factor 1; done; kafka-topics.sh --bootstrap-server kafka:29092 --list"]
+    restart: "no"
 
   # ---------------------------------------------------------------------------
   # Interface web opcional para inspecionar tópicos/mensagens (dev).

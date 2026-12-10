@@ -17,23 +17,23 @@ pub struct Rule {
 
 impl Default for RuleEngine {
     fn default() -> Self {
-        let mut rules: Vec<Rule> = Vec::new();
-
         // Regras placeholder de exemplo (não são destrutivas).
-        rules.push(Rule {
-            id: "rule-critical-severity".into(),
-            kind: None,
-            min_severity: Severity::Critical,
-            confidence: 0.95,
-            weight: 1.0,
-        });
-        rules.push(Rule {
-            id: "rule-dlp-violation".into(),
-            kind: Some("dlp_violation".into()),
-            min_severity: Severity::Warning,
-            confidence: 0.80,
-            weight: 0.8,
-        });
+        let rules = vec![
+            Rule {
+                id: "rule-critical-severity".into(),
+                kind: None,
+                min_severity: Severity::Critical,
+                confidence: 0.95,
+                weight: 1.0,
+            },
+            Rule {
+                id: "rule-dlp-violation".into(),
+                kind: Some("dlp_violation".into()),
+                min_severity: Severity::Warning,
+                confidence: 0.80,
+                weight: 0.8,
+            },
+        ];
 
         Self {
             rules: Mutex::new(rules),
@@ -143,7 +143,7 @@ impl RuleEngine {
         for rule in rules.iter() {
             // Condição básica: severity igual ou acima do mínimo da regra,
             // e (opcional) o kind do evento coincide.
-            let severity_ok = (event.severity as i32) >= (rule.min_severity.clone() as i32);
+            let severity_ok = event.severity >= (rule.min_severity as i32);
             let kind_ok = match &rule.kind {
                 Some(k) => event.kind == *k,
                 None => true,

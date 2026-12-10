@@ -3,13 +3,17 @@
 // Termina graciosamente em SIGINT/SIGTERM.
 //
 // Uso:
-//   FCF_KAFKA_BROKER=localhost:9092 FCF_CORE_ENDPOINT=[::1]:50051 go run .
+//
+//	FCF_KAFKA_BROKER=localhost:9092 FCF_CORE_ENDPOINT=[::1]:50051 go run .
 //
 // Variáveis de ambiente:
-//   FCF_KAFKA_BROKER   - brokers Kafka (default: localhost:9092)
-//   FCF_KAFKA_TOPIC    - tópico de eventos (default: events)
-//   FCF_KAFKA_GROUP    - consumer group (default: fcf-pipeline)
-//   FCF_CORE_ENDPOINT  - endpoint gRPC do Core (default: [::1]:50051)
+//
+//	FCF_KAFKA_BROKER   - brokers Kafka (default: localhost:9092)
+//	FCF_KAFKA_TOPIC    - tópico de eventos (default: telemetry.raw)
+//	FCF_KAFKA_GROUP    - consumer group (default: fcf-pipeline)
+//	FCF_CORE_ENDPOINT  - endpoint gRPC do Core (default: [::1]:50051)
+//	FCF_CORRELATION_WINDOW_SECS    - janela de correlação (default: 900)
+//	FCF_THREAT_INTEL_ALLOWLIST     - hosts TI permitidos (CSV, exclusivo)
 package main
 
 import (

@@ -3,6 +3,12 @@ name = "fcf-core"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Passo 5: inferencia ONNX real via tract-onnx. Sem esta flag (ou sem
+# ficheiro .onnx), o Core usa a reconstrucao linear deterministica a partir
+# de ml/artifacts/coefficients.json — mesma matematica, zero dependencia nativa.
+ml-onnx = ["dep:tract-onnx"]
+
 [dependencies]
 # gRPC / protobuf
 tonic = { version = "0.11", features = ["tls"] }
@@ -28,6 +34,9 @@ parking_lot = "0.12"
 # Logging estruturado
 log = "0.4"
 env_logger = "0.11"
+
+# Passo 5 (opt-in): runtime ONNX puro Rust (tract). Feature flag `ml-onnx`.
+tract-onnx = { version = "0.21", optional = true }
 
 [build-dependencies]
 # Gerado manualmente com protoc (ver proto/core.proto). Não é necessário
