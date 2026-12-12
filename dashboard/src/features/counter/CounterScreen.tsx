@@ -11,21 +11,23 @@ import {
 } from '../../lib/domain'
 import { useSession } from '../../session/sessionContext'
 import { SIM_LEDGER } from '../../sim/simData'
+import { useVoiceUi } from '../voice-ui/voiceUiStore'
+import { DraftBanner } from '../voice-ui/DraftBanner'
 
-export function CounterScreen() {
+export function CounterScreen(props: { voiceDraft?: Record<string, unknown> | null } = {}) {
   const { identity, mode } = useSession()
   const sim = mode === 'simulation'
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
 
-  // Aprovação dupla (4 olhos)
+  // Aprovação dupla (4 olhos) em duas etapas: pending -> confirm por 2.ª identidade.
   const [actionType, setActionType] = useState<string>('fingerprint_attacker_infra')
   const [target, setTarget] = useState('203.0.113.44')
   const [caseId, setCaseId] = useState('CASE-2026-07')
-  const [secondApprover, setSecondApprover] = useState('')
-  const [secondRole, setSecondRole] = useState('legal_approver')
   const [approval, setApproval] = useState<Approval | null>(null)
+  const [pendingQueue, setPendingQueue] = useState<Approval[]>([])
+  const [loadingQueue, setLoadingQueue] = useState(false)
 
   // Token legal
   const [jurisdiction, setJurisdiction] = useState('RGPD')
@@ -75,9 +77,53 @@ export function CounterScreen() {
     }
   }, [loadLedger])
 
+  // Prompt 13: draft vindo de comando de voz — pré-preenche o formulário
+  // e exige revisão manual (a voz NUNCA despacha nem emite tokens).
+  const [voiceDraftApplied, setVoiceDraftApplied] = useState(false)
+  useEffect(() => {
+    const d = props.voiceDraft
+    if (!d || voiceDraftApplied) return
+    const kind = typeof d.kind === 'string' ? d.kind : ''
+    const tgt = typeof d.target === 'string' ? d.target : ''
+    if (kind) setActionType(kind)
+    if (tgt) setTarget(tgt)
+    setVoiceDraftApplied(true)
+    setNotice('Rascunho preenchido por voz — revise e confirme manualmente (nada foi executado).')
+  }, [props.voiceDraft, voiceDraftApplied])
+
   const needsLegal = isCounterOffensive(actionType)
   const techniques = useMemo(() => parseList(techniquesText).filter(isCounterOffensive), [techniquesText])
   const scope = useMemo(() => parseList(scopeText), [scopeText])
+
+  const loadQueue = useCallback(async () => {
+    if (sim || !identity) return
+    try {
+      const r = await api.pendingApprovals(identity)
+      setPendingQueue(r.approvals)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro ao carregar fila de aprovações')
+    }
+  }, [identity, sim])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      if (!cancelled && !sim && identity) {
+        setLoadingQueue(true)
+        try {
+          const r = await api.pendingApprovals(identity)
+          if (!cancelled) setPendingQueue(r.approvals)
+        } catch (e) {
+          if (!cancelled) setError(e instanceof Error ? e.message : 'Erro ao carregar fila de aprovações')
+        } finally {
+          if (!cancelled) setLoadingQueue(false)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [identity, sim])
 
   async function createApproval() {
     if (!identity) return
@@ -86,30 +132,67 @@ export function CounterScreen() {
     setNotice(null)
     try {
       if (sim) {
-        setApproval({
+        // Simulação: duas "identidades" locais distintas para demonstrar o fluxo.
+        const pending: Approval = {
           id: 'appr-sim-1',
           client_id: identity.clientId,
           action_type: actionType,
           target: target.trim(),
           case_id: caseId.trim() || undefined,
-          approvers: [identity.subject, secondApprover.trim() || 'sim-second-approver'],
-          approver_roles: [identity.role, secondRole],
+          status: 'pending',
+          requester_subject: identity.subject,
+          approvers: [identity.subject],
+          approver_roles: [identity.role],
           created_at_ms: Date.now(),
-        })
-        setNotice('SIMULAÇÃO: aprovação dupla registada localmente.')
+        }
+        setApproval(pending)
+        setPendingQueue((prev) => [pending, ...prev])
+        setNotice('SIMULAÇÃO: pedido pending criado. Usa “Confirmar como 2.º aprovador” na fila para simular a 2.ª identidade.')
         return
       }
+      // Etapa 1: apenas pending (o servidor liga ao requester autenticado).
       const ap = await api.createApproval(identity, {
         action_type: actionType,
         target: target.trim(),
         case_id: caseId.trim() || undefined,
-        approvers: [secondApprover.trim()],
-        roles: [secondRole],
       })
       setApproval(ap)
-      setNotice(`Aprovação ${ap.id} criada (4 olhos).`)
+      setNotice(`Pedido ${ap.id} criado (pending). Aguarda confirmação por um 2.º utilizador distinto com MFA.`)
+      await loadQueue()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Aprovação recusada')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function confirmApproval(ap: Approval) {
+    if (!identity) return
+    setBusy(`confirm:${ap.id}`)
+    setError(null)
+    setNotice(null)
+    try {
+      if (sim) {
+        const confirmer = identity.subject === ap.requester_subject ? 'sim-second-approver' : identity.subject
+        const confirmed: Approval = {
+          ...ap,
+          status: 'approved',
+          confirmer_subject: confirmer,
+          confirmer_role: 'legal_approver',
+          approvers: [ap.requester_subject, confirmer],
+          approver_roles: [identity.role, 'legal_approver'],
+        }
+        setApproval(confirmed)
+        setPendingQueue((prev) => prev.filter((p) => p.id !== ap.id))
+        setNotice(`SIMULAÇÃO: ${ap.id} confirmado por ${confirmer} (4 olhos completo).`)
+        return
+      }
+      const confirmed = await api.confirmApproval(identity, ap.id)
+      setApproval(confirmed)
+      setNotice(`Aprovação ${confirmed.id} confirmada por ${identity.subject} (4 olhos completo).`)
+      await loadQueue()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Confirmação recusada')
     } finally {
       setBusy(null)
     }
@@ -246,13 +329,19 @@ export function CounterScreen() {
       </div>
       {error ? <Banner tone="warn">Control Plane: {error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
+      {voiceDraftApplied ? (
+        <Banner tone="warn">
+          Rascunho preenchido por voz — revise e confirme manualmente. Nenhuma ação foi executada por voz.
+        </Banner>
+      ) : null}
+      <VoiceDraftBannerSlot />
 
       <Panel
         title="Fluxo human-in-the-loop — aprovação dupla (4 olhos)"
-        subtitle="Ações externas exigem 2 aprovadores distintos (soc_analyst/legal_approver). O 2.º aprovador é declarado aqui e validado pela API."
+        subtitle="Etapa 1: crias um pedido pending (ligado à tua identidade). Etapa 2: um SEGUNDO utilizador distinto, com MFA, confirma na fila. Auto-aprovação é recusada pelo servidor."
         actions={sim ? <SimulationTag /> : undefined}
       >
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-3">
           <Field label="Tipo de ação" htmlFor="ctr-action">
             <Select id="ctr-action" value={actionType} onChange={(e) => setActionType(e.target.value)}>
               <optgroup label="Contra-ofensiva (Gate Jurídico)">
@@ -269,44 +358,78 @@ export function CounterScreen() {
           <Field label="Caso legal (case_id)" htmlFor="ctr-case">
             <TextInput id="ctr-case" value={caseId} onChange={(e) => setCaseId(e.target.value)} />
           </Field>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="2.º aprovador (subject)" htmlFor="ctr-second">
-              <TextInput id="ctr-second" value={secondApprover} onChange={(e) => setSecondApprover(e.target.value)} placeholder="ex.: marta.legal@org" />
-            </Field>
-            <Field label="Papel do 2.º aprovador" htmlFor="ctr-second-role">
-              <Select id="ctr-second-role" value={secondRole} onChange={(e) => setSecondRole(e.target.value)}>
-                <option value="soc_analyst">soc_analyst</option>
-                <option value="legal_approver">legal_approver</option>
-              </Select>
-            </Field>
-          </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <PrimaryButton type="button" onClick={() => void createApproval()} disabled={busy === 'approval'}>
-            {busy === 'approval' ? 'A registar…' : 'Registar aprovação dupla'}
+            {busy === 'approval' ? 'A registar…' : '1) Criar pedido (pending)'}
           </PrimaryButton>
           <span className="text-xs text-muted">
-            Chamador: <span className="font-mono">{identity?.subject}</span> ({identity?.role})
+            Requester: <span className="font-mono">{identity?.subject}</span> ({identity?.role})
+            {identity?.mfa ? ' · MFA' : ' · sem MFA'}
           </span>
         </div>
         {approval ? (
           <div className="mt-3 rounded-xl border border-edge bg-panel-2/60 p-3 text-sm">
             <p className="flex flex-wrap items-center gap-2">
-              <Badge tone={fourEyesReady(approval) ? 'ok' : 'danger'}>
-                {fourEyesReady(approval) ? '4 OLHOS ✓' : '4 OLHOS INCOMPLETO'}
+              <Badge tone={fourEyesReady(approval) ? 'ok' : approval.status === 'pending' ? 'warn' : 'danger'}>
+                {fourEyesReady(approval) ? '4 OLHOS ✓' : approval.status === 'pending' ? 'PENDING — aguarda 2.º aprovador' : '4 OLHOS INCOMPLETO'}
               </Badge>
               <span className="font-mono text-xs text-muted">{approval.id}</span>
               <span className="text-xs text-muted">{fmtMs(approval.created_at_ms)}</span>
             </p>
             <p className="mt-2 text-xs text-slate-300">
-              Aprovadores: {approval.approvers.join(' + ')} · papéis: {approval.approver_roles.join(', ')}
+              Requester: {approval.requester_subject}
+              {approval.confirmer_subject ? ` · Confirmado por: ${approval.confirmer_subject} (${approval.confirmer_role ?? ''})` : ' · sem confirmação'}
             </p>
           </div>
         ) : (
           <p className="mt-3 text-xs text-muted">
-            Sem aprovação registada nesta sessão. Contra-ofensiva sem 4 olhos é recusada pela API.
+            Sem aprovação registada nesta sessão. Contra-ofensiva sem 4 olhos confirmado é recusada pela API.
           </p>
         )}
+
+        {/* Fila do 2.º aprovador */}
+        <div className="mt-4 border-t border-edge pt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-bold">Fila de aprovações pendentes (2.º aprovador)</h3>
+            {!sim ? (
+              <GhostButton type="button" onClick={() => void loadQueue()} disabled={loadingQueue}>
+                {loadingQueue ? 'A atualizar…' : 'Atualizar fila'}
+              </GhostButton>
+            ) : null}
+          </div>
+          {loadingQueue ? <Spinner label="A carregar fila…" /> : null}
+          {!loadingQueue && pendingQueue.length === 0 ? (
+            <p className="mt-2 text-xs text-muted">Sem pedidos pendentes neste tenant.</p>
+          ) : (
+            <div className="mt-2 space-y-2">
+              {pendingQueue.map((ap) => {
+                const isMine = identity ? ap.requester_subject === identity.subject : false
+                return (
+                  <div key={ap.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-edge bg-panel-2/60 p-3 text-sm">
+                    <Badge tone="warn">PENDING</Badge>
+                    <span className="font-mono text-xs">{ap.id}</span>
+                    <span className="text-xs text-slate-300">{ap.action_type} → {ap.target}{ap.case_id ? ` · ${ap.case_id}` : ''}</span>
+                    <span className="text-xs text-muted">requester: <span className="font-mono">{ap.requester_subject}</span></span>
+                    <span className="ml-auto flex items-center gap-2">
+                      {isMine && !sim ? (
+                        <span className="text-[11px] text-warn">és o requester — não podes confirmar</span>
+                      ) : null}
+                      <PrimaryButton
+                        type="button"
+                        disabled={busy === `confirm:${ap.id}` || (!sim && isMine)}
+                        onClick={() => void confirmApproval(ap)}
+                        title={isMine && !sim ? 'Auto-aprovação recusada pelo servidor (403)' : 'Confirmar como 2.º aprovador'}
+                      >
+                        {busy === `confirm:${ap.id}` ? 'A confirmar…' : sim ? 'Confirmar como 2.º aprovador (sim)' : 'Confirmar (2.º aprovador)'}
+                      </PrimaryButton>
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
       </Panel>
 
       <Panel
@@ -485,6 +608,17 @@ export function CounterScreen() {
           ) : null}
         </div>
       </Panel>
+    </div>
+  )
+}
+
+/** Banner âmbar do rascunho por voz (Olho Onírico §6.5) — só apresentação. */
+function VoiceDraftBannerSlot() {
+  const voice = useVoiceUi()
+  if (!voice.draft) return null
+  return (
+    <div className="mb-1">
+      <DraftBanner draft={voice.draft} />
     </div>
   )
 }

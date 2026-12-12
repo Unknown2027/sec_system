@@ -1,0 +1,73 @@
+{{- if .Values.core.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fcf.fullname" . }}-core
+  labels: {{- include "fcf.labels" . | nindent 4 }}
+    app: fcf-core
+spec:
+  replicas: {{ .Values.core.replicaCount }}
+  selector:
+    matchLabels: {{- include "fcf.selectorLabels" . | nindent 6 }}
+      app: fcf-core
+  template:
+    metadata:
+      labels: {{- include "fcf.selectorLabels" . | nindent 8 }}
+        app: fcf-core
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.observability.metricsPort }}"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: core
+          image: "{{ .Values.core.image.repository }}:{{ .Values.core.image.tag }}"
+          imagePullPolicy: {{ .Values.core.image.pullPolicy }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.core.service.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.observability.metricsPort }}
+              protocol: TCP
+          env:
+            - name: FCF_CORE_BIND_ADDR
+              value: "{{ .Values.core.env.FCF_CORE_BIND_ADDR }}"
+            - name: FCF_LOG_FORMAT
+              value: "{{ .Values.core.env.FCF_LOG_FORMAT }}"
+            - name: FCF_OTEL_ENABLED
+              value: "{{ .Values.core.env.FCF_OTEL_ENABLED }}"
+            - name: FCF_OTEL_ENDPOINT
+              value: "{{ .Values.observability.otelEndpoint }}"
+            - name: FCF_METRICS_ADDR
+              value: ":{{ .Values.observability.metricsPort }}"
+            - name: RUST_LOG
+              value: "{{ .Values.core.env.RUST_LOG }}"
+          envFrom:
+            {{- if .Values.core.secrets.existingSecret }}
+            - secretRef:
+                name: {{ .Values.core.secrets.existingSecret }}
+            {{- end }}
+          resources: {{- toYaml .Values.core.resources | nindent 12 }}
+          volumeMounts:
+            - name: decision-log
+              mountPath: /var/lib/fcf/core/decision_log
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: decision-log
+          emptyDir: {}
+{{- end }}

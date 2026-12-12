@@ -3,18 +3,27 @@ import type { FormEvent } from 'react'
 import { useSession } from '../session/sessionContext'
 import { Banner, Field, GhostButton, PrimaryButton, TextArea } from './ui'
 
+// URL do IdP (SSO/OIDC) configurável por ambiente; vazio => sem botão SSO.
+const SSO_URL: string = (import.meta.env.VITE_SSO_URL as string | undefined) ?? ''
+
 export function Login() {
-  const { login, loginSimulation } = useSession()
+  const { loginComToken, loginSimulation } = useSession()
   const [token, setToken] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault()
     setError(null)
+    setBusy(true)
     try {
-      login(token)
+      // Troca o access token do IdP por sessão cookie HttpOnly+CSRF no
+      // servidor. O JWT nunca é guardado no browser (sem localStorage).
+      await loginComToken(token)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'JWT inválido')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -36,29 +45,39 @@ export function Login() {
           onSubmit={onSubmit}
           className="space-y-3 rounded-2xl border border-edge bg-panel p-5 shadow-xl shadow-black/30"
         >
-          <h2 className="text-base font-bold">Autenticação (JWT HS256 do IdP)</h2>
+          <h2 className="text-base font-bold">Autenticação SSO / OIDC</h2>
+          {SSO_URL ? (
+            <a
+              href={SSO_URL}
+              className="flex w-full items-center justify-center rounded-lg bg-accent px-4 py-2 text-sm font-bold text-ink hover:opacity-90"
+            >
+              Entrar com SSO (OIDC)
+            </a>
+          ) : null}
           <Field
-            label="Token JWT (Bearer)"
+            label="Access token do IdP (fallback dev)"
             htmlFor="jwt"
-            hint="Claims obrigatórias: sub, client_id, role. Papéis: viewer, soc_analyst, incident_responder, forensic_investigator, legal_approver, admin."
+            hint="Em produção o token vem do IdP (RS256/EdDSA via JWKS) e é trocado por sessão cookie. Claims: sub, client_id, role, mfa. HS256 só em dev/testes."
           >
             <TextArea
               id="jwt"
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOi…"
+              placeholder="eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOi…"
               autoComplete="off"
               spellCheck={false}
               required
             />
           </Field>
           {error ? <Banner tone="danger">Não foi possível iniciar sessão: {error}</Banner> : null}
-          <PrimaryButton type="submit" className="w-full">
-            Entrar (modo REAL)
+          <PrimaryButton type="submit" className="w-full" disabled={busy}>
+            {busy ? 'A autenticar…' : 'Entrar (modo REAL)'}
           </PrimaryButton>
           <p className="text-center text-xs text-muted">
-            O token é guardado apenas neste browser (localStorage) e enviado como
-            <span className="font-mono"> Authorization: Bearer</span> ao Control Plane.
+            O access token é enviado uma única vez a{' '}
+            <span className="font-mono">POST /api/v1/auth/session</span> e trocado por cookie{' '}
+            <span className="font-mono">HttpOnly; Secure; SameSite=Strict</span> + CSRF. Nada é guardado em{' '}
+            <span className="font-mono">localStorage</span>.
           </p>
         </form>
 

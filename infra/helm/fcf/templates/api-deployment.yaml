@@ -1,0 +1,69 @@
+{{- if .Values.api.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fcf.fullname" . }}-api
+  labels: {{- include "fcf.labels" . | nindent 4 }}
+    app: fcf-api
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  selector:
+    matchLabels: {{- include "fcf.selectorLabels" . | nindent 6 }}
+      app: fcf-api
+  template:
+    metadata:
+      labels: {{- include "fcf.selectorLabels" . | nindent 8 }}
+        app: fcf-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.observability.metricsPort }}"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: api
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.service.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.observability.metricsPort }}
+              protocol: TCP
+          env:
+            - name: FCF_ENV
+              value: "{{ .Values.api.env.FCF_ENV }}"
+            - name: FCF_LOG_FORMAT
+              value: "{{ .Values.api.env.FCF_LOG_FORMAT }}"
+            - name: FCF_OTEL_ENABLED
+              value: "{{ .Values.api.env.FCF_OTEL_ENABLED }}"
+            - name: FCF_OTEL_ENDPOINT
+              value: "{{ .Values.observability.otelEndpoint }}"
+            - name: FCF_METRICS_ADDR
+              value: ":{{ .Values.observability.metricsPort }}"
+            - name: FCF_CORE_GRPC_ADDR
+              value: "{{ .Values.api.env.FCF_CORE_GRPC_ADDR }}"
+          envFrom:
+            {{- if .Values.api.secrets.existingSecret }}
+            - secretRef:
+                name: {{ .Values.api.secrets.existingSecret }}
+            {{- end }}
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+{{- end }}

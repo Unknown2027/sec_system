@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../api/client'
+import { RealIncidentsPanel } from './RealIncidentsPanel'
 import type { AuditEntry, PolicyPlan } from '../../api/types'
 import {
   Badge, Banner, EmptyState, Field, GhostButton, Panel, PrimaryButton, Select,
@@ -10,6 +11,11 @@ import { severityTone, stageIndex, STAGE_ORDER } from '../../lib/domain'
 import { useSession } from '../../session/sessionContext'
 import { SIM_AUDIT, SIM_INCIDENTS, SIM_POLICY_PLAN } from '../../sim/simData'
 import type { SimIncident } from '../../sim/simData'
+import type { Incident, IncidentFilters } from '../../api/types'
+
+// Prompt 4: incidentes reais são um tipo separado de SimIncident — a
+// simulação continua estritamente isolada a SIM_INCIDENTS.
+type IncidentView = Incident
 
 function ScoreBar({ score }: { score: number }) {
   const pct = Math.max(0, Math.min(100, Math.round(score * 100)))
@@ -76,6 +82,81 @@ export function TacticalScreen() {
   const selected = sim
     ? (SIM_INCIDENTS.find((i) => i.id === selectedId) ?? SIM_INCIDENTS[0])
     : null
+
+  // --- Prompt 4: feed real (modo real apenas; simData nunca entra aqui) ---
+  const [realIncidents, setRealIncidents] = useState<IncidentView[]>([])
+  const [realTotal, setRealTotal] = useState(0)
+  const [realLoading, setRealLoading] = useState(false)
+  const [realError, setRealError] = useState<string | null>(null)
+  const [realSelectedId, setRealSelectedId] = useState<string>('')
+  const [filterSeverity, setFilterSeverity] = useState<string>('')
+  const [filterStage, setFilterStage] = useState('')
+  const [filterStatus, setFilterStatus] = useState<string>('')
+  const [page, setPage] = useState(0)
+  const PAGE_SIZE = 20
+  const [patchStatus, setPatchStatus] = useState<string>('investigating')
+  const [patchBusy, setPatchBusy] = useState(false)
+  const [patchError, setPatchError] = useState<string | null>(null)
+  const [streamLive, setStreamLive] = useState(false)
+
+  const loadReal = useCallback(async () => {
+    if (sim || !identity) return
+    setRealLoading(true)
+    setRealError(null)
+    try {
+      const filters: IncidentFilters = { limit: PAGE_SIZE, offset: page * PAGE_SIZE }
+      if (filterSeverity !== '') filters.severity = Number(filterSeverity)
+      if (filterStage.trim()) filters.stage = filterStage.trim()
+      if (filterStatus) filters.status = filterStatus
+      const r = await api.listIncidents(identity, filters)
+      setRealIncidents(r.incidents)
+      setRealTotal(r.total)
+      if (r.incidents[0]) setRealSelectedId((prev) => prev || r.incidents[0]!.id)
+    } catch (e) {
+      setRealError(e instanceof Error ? e.message : 'Erro ao carregar incidentes')
+    } finally {
+      setRealLoading(false)
+    }
+  }, [identity, sim, page, filterSeverity, filterStage, filterStatus])
+
+  useEffect(() => {
+    void loadReal()
+  }, [loadReal])
+
+  // SSE: atualizações em tempo real sem polling (cookie de sessão).
+  useEffect(() => {
+    if (sim || !identity) return
+    const es = api.streamIncidents(
+      (inc) => {
+        setStreamLive(true)
+        setRealIncidents((prev) => {
+          const rest = prev.filter((p) => p.id !== inc.id)
+          return [inc, ...rest].slice(0, PAGE_SIZE)
+        })
+        setRealTotal((t) => Math.max(t, 1))
+      },
+      () => setStreamLive(false),
+    )
+    return () => es.close()
+  }, [identity, sim])
+
+  const realSelected = !sim
+    ? (realIncidents.find((i) => i.id === realSelectedId) ?? realIncidents[0] ?? null)
+    : null
+
+  async function applyStatus() {
+    if (sim || !identity || !realSelected) return
+    setPatchBusy(true)
+    setPatchError(null)
+    try {
+      const r = await api.patchIncidentStatus(identity, realSelected.id, patchStatus)
+      setRealIncidents((prev) => prev.map((p) => (p.id === r.incident.id ? r.incident : p)))
+    } catch (e) {
+      setPatchError(e instanceof Error ? e.message : 'Erro ao atualizar estado')
+    } finally {
+      setPatchBusy(false)
+    }
+  }
 
   const loadAudit = useCallback(async () => {
     if (sim || !identity) return
@@ -153,9 +234,14 @@ export function TacticalScreen() {
         subtitle={
           sim
             ? 'SIMULAÇÃO: incidentes sintéticos com kill-chain e rationale XAI.'
-            : 'REAL: o Control Plane atual expõe auditoria e planos de política; a lista de incidentes (Kafka/correlator) ainda não tem endpoint HTTP — ver nota abaixo.'
+            : 'REAL: feed Kafka (telemetry.correlated/decisions) persistido no Control Plane, isolado por tenant.'
         }
-        actions={sim ? <SimulationTag /> : <Badge tone="accent">GET /api/v1/audit</Badge>}
+        actions={sim ? <SimulationTag /> : (
+          <span className="flex items-center gap-2">
+            <Badge tone={streamLive ? 'ok' : 'neutral'}>{streamLive ? 'stream ao vivo' : 'stream'}</Badge>
+            <Badge tone="accent">GET /api/v1/incidents</Badge>
+          </span>
+        )}
       >
         {sim && selected ? (
           <>
@@ -207,10 +293,37 @@ export function TacticalScreen() {
               </div>
             </div>
           </>
-        ) : (
+        ) : realLoading ? (
+          <Spinner label="A carregar incidentes reais…" />
+        ) : realError ? (
+          <Banner tone="danger">Falha ao carregar incidentes: {realError}</Banner>
+        ) : realIncidents.length === 0 ? (
           <EmptyState
-            title="Sem feed de incidentes nesta API"
-            hint="Em produção, os incidentes correlacionados vivem nos tópicos Kafka (telemetry.correlated / decisions) e ainda não têm endpoint HTTP no Control Plane. Abaixo tens a auditoria real (audit-decision log) e o avaliador de política — ambos reais."
+            title="Sem incidentes para este tenant"
+            hint="O feed Kafka (telemetry.correlated/decisions) ainda não publicou incidentes para o seu tenant, ou os filtros excluem tudo. Ajusta os filtros ou verifica a ingestão no Control Plane."
+          />
+        ) : (
+          <RealIncidentsPanel
+            incidents={realIncidents}
+            total={realTotal}
+            selected={realSelected}
+            onSelect={setRealSelectedId}
+            streamLive={streamLive}
+            onReload={() => void loadReal()}
+            filters={{
+              severity: filterSeverity, stage: filterStage, status: filterStatus,
+              onSeverity: (v) => { setFilterSeverity(v); setPage(0) },
+              onStage: (v) => { setFilterStage(v); setPage(0) },
+              onStatus: (v) => { setFilterStatus(v); setPage(0) },
+            }}
+            page={page}
+            pageSize={PAGE_SIZE}
+            onPage={setPage}
+            patchStatus={patchStatus}
+            onPatchStatus={setPatchStatus}
+            patchBusy={patchBusy}
+            patchError={patchError}
+            onApplyStatus={() => void applyStatus()}
           />
         )}
       </Panel>

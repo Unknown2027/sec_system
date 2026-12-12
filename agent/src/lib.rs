@@ -8,8 +8,12 @@
 pub mod config;
 pub mod sensors;
 pub mod sender;
-pub mod actuators;       // <-- novo (Passo 3): Atuador layer dry-run + assinatura
-pub mod deception;       // <-- novo (Passo 3): canary files + tarpit ports
+pub mod platform; // Prompt 6: abstração multiplataforma (#[cfg target_os])
+pub mod actuators;       // Atuador (assinatura fail-closed + ledger de reversibilidade)
+pub mod os_actuator;     // Prompt 5: executores reais de SO em Linux (trait OsActuator)
+pub mod deception;       // canary files + tarpit (listener TCP Tokio)
+pub mod sync;            // Prompt 3/5: sincronização de política + fila de ordens assinadas
+pub mod obs;             // Prompt 11: métricas Prometheus + tracing OTLP
 
 use std::sync::Arc;
 

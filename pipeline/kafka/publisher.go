@@ -37,11 +37,16 @@ type KafkaPublisher struct {
 
 // NewKafkaPublisher cria o publisher para os brokers dados.
 func NewKafkaPublisher(brokers []string) *KafkaPublisher {
-	return &KafkaPublisher{writer: &kafka.Writer{
+	w := &kafka.Writer{
 		Addr:         kafka.TCP(brokers...),
 		Balancer:     &kafka.Hash{},
 		BatchTimeout: 10 * time.Millisecond,
-	}}
+	}
+	// Prompt 11: TLS/SASL via env quando configurado.
+	if tr, _ := kafkaTransport(); tr != nil {
+		w.Transport = tr
+	}
+	return &KafkaPublisher{writer: w}
 }
 
 // PublishMessage escreve uma mensagem no tópico indicado.

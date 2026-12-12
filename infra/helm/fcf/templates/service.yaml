@@ -1,0 +1,21 @@
+{{- if or .Values.api.enabled .Values.core.enabled .Values.pipeline.enabled .Values.forensics.enabled .Values.dashboard.enabled -}}
+{{- $svc := dict "name" "fcf-core" "port" 50051 "labels" (include "fcf.selectorLabels" .) -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fcf.fullname" . }}-core
+  labels: {{- include "fcf.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.core.service.port }}
+      targetPort: grpc
+      name: grpc
+      protocol: TCP
+    - port: {{ .Values.observability.metricsPort }}
+      targetPort: metrics
+      name: metrics
+      protocol: TCP
+  selector:
+    app: fcf-core
+{{- end }}

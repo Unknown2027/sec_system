@@ -68,6 +68,12 @@ type CorrelatedIncident struct {
 	StartedAtMs int64       `json:"started_at_ms"`
 	LastAtMs    int64       `json:"last_at_ms"`
 	ThreatIntel []TIContext `json:"threat_intel,omitempty"`
+	// Prompt 7 (§4): agregados TI para scoring do Core/Dashboard.
+	TIScore        float64  `json:"ti_score,omitempty"`        // max score 0..1
+	TITags         []string `json:"ti_tags,omitempty"`         // tags agregadas (dedup)
+	TIIndicators   []string `json:"ti_indicators,omitempty"`   // indicadores enriquecidos
+	TIReputation   string   `json:"ti_reputation,omitempty"`   // malicious|suspicious|benign
+	Indicators     []string `json:"indicators,omitempty"`      // todos os indicadores da janela
 }
 
 func joinStages(stages []Stage) string {
@@ -78,6 +84,43 @@ func joinStages(stages []Stage) string {
 	return strings.Join(parts, "->")
 }
 
+// enrichTI calcula agregados TI a partir de ThreatIntel (chamar após
+// enriquecer inc.ThreatIntel). Determinístico e idempotente.
+func (inc *CorrelatedIncident) enrichTI() {
+	if len(inc.ThreatIntel) == 0 {
+		return
+	}
+	maxScore := 0.0
+	rep := "benign"
+	seenTags := map[string]bool{}
+	seenInd := map[string]bool{}
+	for _, ti := range inc.ThreatIntel {
+		if ti.Score > maxScore {
+			maxScore = ti.Score
+		}
+		switch ti.Reputation {
+		case "malicious":
+			rep = "malicious"
+		case "suspicious":
+			if rep != "malicious" {
+				rep = "suspicious"
+			}
+		}
+		for _, t := range ti.Tags {
+			if !seenTags[t] {
+				seenTags[t] = true
+				inc.TITags = append(inc.TITags, t)
+			}
+		}
+		if !seenInd[ti.Indicator] {
+			seenInd[ti.Indicator] = true
+			inc.TIIndicators = append(inc.TIIndicators, ti.Indicator)
+		}
+	}
+	inc.TIScore = maxScore
+	inc.TIReputation = rep
+}
+
 // ToEvent converte a cadeia num NormalizedEvent (kind anomaly) para o Core.
 func (inc CorrelatedIncident) ToEvent() Event {
 	attrs := map[string]string{
@@ -85,6 +128,16 @@ func (inc CorrelatedIncident) ToEvent() Event {
 		"host":         inc.Host,
 		"chain_stages": joinStages(inc.Stages),
 		"event_count":  strconv.Itoa(len(inc.EventIDs)),
+	}
+	if inc.TIScore > 0 || inc.TIReputation != "" {
+		attrs["ti_score"] = strconv.FormatFloat(inc.TIScore, 'f', 3, 64)
+		attrs["ti_reputation"] = inc.TIReputation
+		if len(inc.TITags) > 0 {
+			attrs["ti_tags"] = strings.Join(inc.TITags, ",")
+		}
+		if len(inc.TIIndicators) > 0 {
+			attrs["ti_indicators"] = strings.Join(inc.TIIndicators, ",")
+		}
 	}
 	return Event{
 		EventID: "incident:" + inc.IncidentID, ClientID: inc.ClientID,
@@ -98,11 +151,12 @@ func (inc CorrelatedIncident) ToEvent() Event {
 type windowKey struct{ client, host string }
 
 type windowState struct {
-	stages    map[Stage]struct{}
-	eventIDs  []string
-	maxSev    int
-	startedMs int64
-	lastMs    int64
+	stages     map[Stage]struct{}
+	eventIDs   []string
+	indicators []string // Prompt 7: indicadores de TODA a janela (não só trigger)
+	maxSev     int
+	startedMs  int64
+	lastMs     int64
 }
 
 // Correlator mantém janelas temporais por (client_id, host).
@@ -146,6 +200,19 @@ func (c *Correlator) Observe(e Event) *CorrelatedIncident {
 	}
 	w.stages[stage] = struct{}{}
 	w.eventIDs = append(w.eventIDs, e.EventID)
+	// Acumula indicadores da janela inteira (dedup via seen final).
+	for _, ind := range IndicatorsOf(e) {
+		seen := false
+		for _, s := range w.indicators {
+			if s == ind {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			w.indicators = append(w.indicators, ind)
+		}
+	}
 	if e.Severity > w.maxSev {
 		w.maxSev = e.Severity
 	}
@@ -162,6 +229,7 @@ func (c *Correlator) Observe(e Event) *CorrelatedIncident {
 		IncidentID: incidentID(e.ClientID, host, w.startedMs, c.seq),
 		ClientID:   e.ClientID, Host: host, Stages: stages,
 		EventIDs:    append([]string(nil), w.eventIDs...),
+		Indicators:  append([]string(nil), w.indicators...),
 		MaxSeverity: w.maxSev, StartedAtMs: w.startedMs, LastAtMs: w.lastMs,
 	}
 	delete(c.windows, key) // cadeia emitida; próximos eventos abrem nova janela

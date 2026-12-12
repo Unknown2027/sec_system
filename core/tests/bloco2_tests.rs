@@ -74,6 +74,7 @@ fn hack_back_rejected_when_flag_disabled() {
 #[test]
 fn hack_back_rejected_when_target_not_in_allowlist() {
     let mut cfg = Config::default();
+    cfg.edition = "enterprise_defense".into();
     cfg.active_response.hack_back.enabled = true;
     cfg.active_response.hack_back.scope_allowlist = vec!["203.0.113.1".into()];
     let (svc, did) = service_with_approved(cfg);
@@ -89,6 +90,7 @@ fn hack_back_rejected_when_target_not_in_allowlist() {
 #[test]
 fn hack_back_rejected_without_valid_legal_token() {
     let mut cfg = Config::default();
+    cfg.edition = "enterprise_defense".into();
     cfg.active_response.hack_back.enabled = true;
     cfg.active_response.hack_back.scope_allowlist = vec!["203.0.113.9".into()];
     let (svc, did) = service_with_approved(cfg);
@@ -123,6 +125,7 @@ fn hack_back_rejected_without_valid_legal_token() {
 #[test]
 fn hack_back_accepted_dry_run_when_all_gates_pass() {
     let mut cfg = Config::default();
+    cfg.edition = "enterprise_defense".into();
     cfg.active_response.hack_back.enabled = true;
     cfg.active_response.hack_back.scope_allowlist = vec!["203.0.113.9".into()];
     let (svc, did) = service_with_approved(cfg);
@@ -201,6 +204,7 @@ fn rollback_by_decision_and_idempotent() {
 #[test]
 fn rollback_by_case_and_by_action_and_not_found() {
     let mut cfg = Config::default();
+    cfg.edition = "enterprise_defense".into();
     cfg.active_response.hack_back.enabled = true;
     cfg.active_response.hack_back.scope_allowlist = vec!["203.0.113.9".into()];
     let (svc, did) = service_with_approved(cfg);

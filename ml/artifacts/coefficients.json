@@ -1,5 +1,7 @@
 {
  "version": 1,
+ "model_kind": "logreg",
+ "nonlinear_onnx_only": false,
  "features": [
   "severity",
   "is_canary_hit",

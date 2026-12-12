@@ -13,7 +13,7 @@ use fcf_forensics::bundle::{
     build_bundle, bundle_to_pdf, bundle_to_stix, verify_bundle, XaiExplanation,
 };
 use fcf_forensics::chain::{group_by_client, verify_chain};
-use fcf_forensics::crypto::{sha256_hex, ChainSigner, KeyProvider};
+use fcf_forensics::crypto::{sha256_hex, ChainSigner, EnvKeyProvider, KeyProvider};
 use fcf_forensics::ingest::{IngestRequest, IngestService};
 use fcf_forensics::model::{GoldenTrio, IngestProvenance};
 use fcf_forensics::opsec::extract_opsec;
@@ -30,10 +30,10 @@ fn kek(seed_byte: u8) -> [u8; 32] {
     [seed_byte; 32]
 }
 
-fn test_keys() -> KeyProvider {
+fn test_keys() -> Box<dyn KeyProvider> {
     let mut map = BTreeMap::new();
     map.insert(CLIENT.to_string(), (kek(0xA1), "test:tenant-a".to_string()));
-    KeyProvider::from_map(map)
+    Box::new(EnvKeyProvider::from_map(map))
 }
 
 fn test_signer() -> ChainSigner {
@@ -186,7 +186,7 @@ fn missing_byok_key_fails_closed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let svc = IngestService {
         store: fcf_forensics::store::ForensicStore::open(dir.path()).expect("store"),
-        keys: KeyProvider::from_map(BTreeMap::new()),
+        keys: Box::new(EnvKeyProvider::from_map(BTreeMap::new())),
         signer: test_signer(),
     };
     let err = svc.ingest(&request(b"artefacto".to_vec(), "log", "perimeter")).expect_err("sem BYOK tem de falhar");

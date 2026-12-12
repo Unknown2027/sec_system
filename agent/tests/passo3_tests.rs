@@ -95,6 +95,7 @@ fn mk_req(signer: &DecisionSigner, did: &str, evt: &str, action: ActuatorAction)
         client_id: "client-test".into(),
         event_id: evt.into(),
         decision_signature: signer.sign_decision(did, "client-test", evt).unwrap_or_default(),
+        ..Default::default() // Prompt 5: dry_run=true por omissão (legado)
     }
 }
 
@@ -136,6 +137,7 @@ fn actuator_without_configured_key_is_fail_closed() {
         decision_id: Uuid::new_v4().to_string(),
         client_id: "client-test".into(), event_id: "evt-1".into(),
         decision_signature: String::new(),
+        ..Default::default()
     };
     let out = exec.execute(&req);
     assert_eq!(out.status, ActuatorStatus::Rejected);

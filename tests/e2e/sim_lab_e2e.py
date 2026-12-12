@@ -54,14 +54,15 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def jwt_hs256(secret: str, sub: str, role: str, mfa: bool = False) -> str:
+def jwt_hs256(secret: str, sub: str, role: str, mfa: bool = False,
+              client: str = CID) -> str:
     def b64(b: bytes) -> str:
         return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
     now = int(time.time())
     head = b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     pay = b64(json.dumps(
-        {"sub": sub, "client_id": CID, "role": role, "mfa": mfa,
+        {"sub": sub, "client_id": client, "role": role, "mfa": mfa,
          "exp": now + 3600, "iat": now, "iss": "fcf-controlplane"},
         separators=(",", ":")).encode())
     sig = hmac_mod.new(secret.encode(), f"{head}.{pay}".encode(), hashlib.sha256).digest()
@@ -211,6 +212,7 @@ class SimLab:
         with open(yaml_path, "w", encoding="utf-8") as fh:
             fh.write(
                 'version: "1"\n'
+                'edition: "enterprise_defense"\n'
                 "monitoring:\n"
                 "  ueba: {enabled: true, consent_record_ref: \"consent-simlab-01/v1\"}\n"
                 "  dlp: {enabled: true, consent_record_ref: \"consent-simlab-01/v1\"}\n"
@@ -290,12 +292,21 @@ class SimLab:
             "FCF_API_ADDR": f":{self.api_port}",
             "CORE_GRPC_ADDR": f"127.0.0.1:{self.core_port}",
             "FCF_JWT_SECRET": self.jwts,
+            "FCF_ALLOW_HS256_DEV": "1",  # E2E loopback: JWT HS256 de teste (nunca em produ\u00e7\u00e3o)
             "FCF_LEGAL_ED25519_SEED": self.legal_seed,
             "FCF_DECISION_HMAC_KEY": self.hmac_key,
             "FCF_AUTH_TOKEN": self.auth_token,
             "FCF_CORE_INSECURE": "1",  # loopback dev: transporte claro explícito
             "FCF_FORENSICS_DIR": os.path.join(self.tmpdir, "core_audit"),
             "FCF_FORENSICS_STORE": os.path.join(self.tmpdir, "forensics_store"),
+            # Prompt 4: feed real de incidentes (o harness escreve estes
+            # JSONL depois do boot; o watcher da API ingere-os por poll).
+            "FCF_INCIDENT_FEED_CORRELATED": os.path.join(self.tmpdir, "correlated.jsonl"),
+            "FCF_INCIDENT_FEED_DECISIONS": os.path.join(self.tmpdir, "decisions.jsonl"),
+            # Prompt 13: voz opt-in APENAS para este tenant no E2E
+            # (para provar o gate INV-1 e os drafts sem execução).
+            "FCF_VOICE_ASSISTANT_ENABLED": "1",
+            "FCF_VOICE_TENANTS": CID,
         }
         self.spawn([binary], "api", env)
         return self.wait_port(self.api_port, "api")
@@ -505,10 +516,17 @@ class SimLab:
             "case_id": CASE, "client_id": CID, "legal_token": bad_token})
         self.check("d:trace-fora-allowlist-rejected", st2 in (401, 403, 422),
                    f"token_status={st_t} action_status={st2} {body2}")
-        # (e) API: aprovação 4-olhos + token Ed25519 scoped => dry_run_recorded.
+        # (e) API: aprovação 4-olhos (pending -> confirm por 2a identidade) +
+        # token Ed25519 scoped => dry_run_recorded. `approvers` declarados s\u00e3o
+        # rejeitados (400): o requester cria pending, legal1 confirma.
         st_a, body_a = http(self.api_port, "POST", "/api/v1/approvals", soc, {
             "client_id": CID, "action_type": "trace_c2_origin", "target": ATK,
-            "case_id": CASE, "approvers": ["legal1"], "roles": ["legal_approver"]})
+            "case_id": CASE})
+        approval_id = str(body_a.get("id") or "")
+        st_c, body_c = http(self.api_port, "POST",
+                            f"/api/v1/approvals/{approval_id}/confirm", legal, None)
+        if str(body_c.get("status") or "") != "approved":
+            approval_id = ""  # sem confirm valido, o token e negado a seguir
         approval_id = str(body_a.get("id") or "")
         st_t2, body_t2 = http(self.api_port, "POST", "/api/v1/legal/tokens", legal, {
             "client_id": CID, "case_id": CASE, "jurisdiction": "PT",
@@ -523,9 +541,9 @@ class SimLab:
             "case_id": CASE, "client_id": CID, "legal_token": self.legal_token,
             "approval_id": approval_id})
         self.check("e:aprovacao-4-olhos-token",
-                   st_a < 300 and st_t2 < 300 and bool(approval_id)
+                   st_a < 300 and st_c < 300 and st_t2 < 300 and bool(approval_id)
                    and bool(self.legal_token),
-                   f"approval_status={st_a} token_status={st_t2} "
+                   f"approval_status={st_a} confirm_status={st_c} token_status={st_t2} "
                    f"approval_id={approval_id} token_id={self.legal_token_id}")
         self.check("e:trace-permitido-recorded",
                    str(body3.get("status") or "") == "dry_run_recorded",
@@ -586,6 +604,126 @@ class SimLab:
                    f"reasons={[r.get('reason') for r in rejections][:4]}")
         self.containment = cont  # reutilizado em (f)
 
+
+    # ---------- (p3) Prompt 3: sync API->Core + inventário de agentes ----------
+    def check_prompt3_sync(self) -> None:
+        # A postura/opt-ins aplicados em posture() sincronizaram para o Core
+        # (persistido em tenant_policies.jsonl no log_sink do Core).
+        pols = self.read_jsonl(os.path.join(self.tmpdir,
+                                           "core_audit/tenant_policies.jsonl"))
+        cur = None
+        for ev in pols:
+            p = ev.get("policy") or {}
+            if p.get("client_id") == CID:
+                cur = p
+        ok = bool(cur) and int(cur.get("revision") or 0) >= 5
+        ueba = (cur or {}).get("optins", {}).get("ueba", {})
+        ok = ok and ueba.get("enabled") is True and bool(ueba.get("consent_record_ref"))
+        self.check("p3:policy-sync-core", ok,
+                   f"events={len(pols)} revision={cur and cur.get('revision')} "
+                   f"ueba={ueba}")
+        # Inventario: agente registado via RegisterAgent aparece em GET /agents.
+        # (O harness nao sobe o binario do agente; regista-se via JSONL agents,
+        #  que o Core le no arranque — aqui basta validar o endpoint fail-closed
+        #  contra o Core real e o isolamento por tenant.)
+        viewer = jwt_hs256(self.jwts, "v1", "viewer", mfa=False)
+        st, body = http(self.api_port, "GET", f"/api/v1/agents?client_id={CID}",
+                        viewer)
+        ok2 = st < 300 and isinstance(body.get("agents"), list)
+        self.check("p3:agents-inventory", ok2,
+                   f"status={st} agents={len(body.get('agents') or [])}")
+        st3, _ = http(self.api_port, "GET", "/api/v1/agents?client_id=outro-tenant",
+                      viewer)
+        self.check("p3:agents-cross-tenant-403", st3 in (401, 403),
+                   f"status={st3}")
+
+
+    # ---------- (p4/p13) Prompt 4+13: feed real + voz segura ----------
+    def check_prompt4_feed(self) -> None:
+        # Espera a ingestão do watcher (poll 2s) dos JSONL do harness.
+        soc = jwt_hs256(self.jwts, "soc1", "soc_analyst", mfa=True)
+        viewer = jwt_hs256(self.jwts, "v1", "viewer", mfa=False)
+        deadline = time.time() + 20
+        st, body = 0, {}
+        while time.time() < deadline:
+            st, body = http(self.api_port, "GET", f"/api/v1/incidents?client_id={CID}", soc)
+            if st < 300 and int(body.get("total") or 0) >= 1:
+                break
+            time.sleep(0.5)
+        incs = body.get("incidents") or []
+        swarm = next((i for i in incs if str(i.get("id")) == str(self.swarm_id)), None)
+        ok = st < 300 and swarm is not None and bool(swarm.get("rationale"))
+        self.check("p4:incidents-feed-real", ok,
+                   f"status={st} total={body.get('total')} swarm={swarm and swarm.get('id')} "
+                   f"sev={swarm and swarm.get('severity_label')} score={swarm and swarm.get('ml_score')}")
+        # Detalhe: rationale XAI + plano sugerido pelo Policy Engine.
+        if swarm:
+            st2, det = http(self.api_port, "GET", f"/api/v1/incidents/{swarm['id']}", soc)
+            plan = det.get("policy_plan") or {}
+            ok2 = st2 < 300 and bool(det.get("incident", {}).get("rationale")) \
+                and "automation_level" in plan
+            self.check("p4:incident-detail-xai-plan", ok2,
+                       f"status={st2} rule={plan.get('matched_rule_id')} "
+                       f"level={plan.get('automation_level')}")
+            # Triagem SOC: PATCH status + audit (viewer => 403).
+            stv, _ = http(self.api_port, "PATCH", f"/api/v1/incidents/{swarm['id']}/status",
+                          viewer, {"status": "investigating"})
+            stp, patched = http(self.api_port, "PATCH", f"/api/v1/incidents/{swarm['id']}/status",
+                                soc, {"status": "investigating"})
+            ok3 = stv == 403 and stp < 300 \
+                and (patched.get("incident") or {}).get("status") == "investigating"
+            self.check("p4:incident-patch-status-rbac", ok3,
+                       f"viewer={stv} soc={stp} status={(patched.get('incident') or {}).get('status')}")
+        # Isolamento: outro tenant não vê nada; cross-tenant explícito => 403.
+        st4, _ = http(self.api_port, "GET", "/api/v1/incidents?client_id=outro-tenant", soc)
+        other = jwt_hs256(self.jwts, "soc-x", "soc_analyst", mfa=True, client="outro-tenant")
+        st5, body5 = http(self.api_port, "GET", "/api/v1/incidents", other)
+        ok4 = st4 in (401, 403) and st5 < 300 and int(body5.get("total") or 0) == 0
+        self.check("p4:incidents-tenant-isolation", ok4,
+                   f"cross={st4} other_status={st5} other_total={body5.get('total')}")
+        # Stream SSE autenticado: snapshot com o incidente; sem token => 401.
+        import urllib.request as _ur
+        import urllib.error as _ue
+        req = _ur.Request(f"http://127.0.0.1:{self.api_port}/api/v1/stream",
+                          headers={"Authorization": f"Bearer {soc}"})
+        try:
+            with _ur.urlopen(req, timeout=3) as resp:
+                chunk = resp.read(4096).decode("utf-8", "replace")
+                resp.close()
+            ok5 = "event: incident" in chunk
+        except Exception as exc:  # noqa: BLE001
+            chunk, ok5 = f"erro: {exc}", False
+        st6, _ = http(self.api_port, "GET", "/api/v1/stream", "")
+        self.check("p4:stream-sse", ok5 and st6 == 401,
+                   f"snapshot={'event: incident' in chunk} sem_token={st6}")
+
+    def check_prompt13_voice(self) -> None:
+        # INV-1 desligado por defeito: tenant sem opt-in => 403.
+        other = jwt_hs256(self.jwts, "soc-x", "soc_analyst", mfa=True, client="outro-tenant")
+        st0, _ = http(self.api_port, "POST", "/api/v1/assistant/voice-command", other,
+                      {"transcript": "resume os incidentes"})
+        self.check("p13:voice-off-by-default", st0 == 403, f"status={st0}")
+        soc = jwt_hs256(self.jwts, "soc1", "soc_analyst", mfa=True)
+        st, body = http(self.api_port, "POST", "/api/v1/assistant/voice-command", soc,
+                        {"transcript": "resume os incidentes"})
+        ok = st < 300 and body.get("intent") == "summary_incidents"
+        self.check("p13:voice-summary", ok, f"status={st} intent={body.get('intent')}")
+        # Crítico por voz => APENAS draft com confirmação manual.
+        st2, body2 = http(self.api_port, "POST", "/api/v1/assistant/voice-command", soc,
+                          {"transcript": f"bloqueia o IP {ATK}"})
+        draft = body2.get("draft") or {}
+        ok2 = st2 < 300 and body2.get("intent") == "prepare_action_draft" \
+            and body2.get("requires_manual_confirmation") is True \
+            and draft.get("target") == ATK
+        self.check("p13:voice-critical-only-draft", ok2,
+                   f"status={st2} intent={body2.get('intent')} draft={draft}")
+        st3, body3 = http(self.api_port, "POST", "/api/v1/assistant/voice-command", soc,
+                          {"transcript": "vai para o ecrã de agentes"})
+        # 'agentes' casa antes de 'agents' no navigate; aceita qualquer destino válido.
+        ok3 = st3 < 300 and body3.get("intent") == "navigate" \
+            and bool(body3.get("navigate_to"))
+        self.check("p13:voice-navigate", ok3,
+                   f"status={st3} intent={body3.get('intent')} to={body3.get('navigate_to')}")
 
     # ---------- (f) kill-switch / rollback ----------
     def check_kill_switch(self) -> None:
@@ -758,10 +896,14 @@ class SimLab:
                     self.check_scoring()
                     self.check_actuator()
                     self.check_legal_e_actions()
+                    self.check_prompt3_sync()
+                    self.check_prompt4_feed()
+                    self.check_prompt13_voice()
                     self.check_kill_switch()
                     self.check_forensics()
-        self.teardown()
+        # Report antes do teardown (o tmpdir é apagado no teardown sem --keep).
         self.write_report()
+        self.teardown()
         passed = sum(1 for c in self.checks if c["ok"])
         failed = sum(1 for c in self.checks if not c["ok"])
         print(f"\n{'PASSOU' if failed == 0 else 'FALHOU'}: {passed} ok, {failed} falha(s)")
@@ -779,8 +921,11 @@ def main() -> int:
     except Exception:  # noqa: BLE001 — relatório parcial continua válido
         import traceback
         traceback.print_exc()
+        try:
+            sim.write_report()
+        except Exception:
+            pass
         sim.teardown()
-        sim.write_report()
         return 2
 
 

@@ -1,0 +1,34 @@
+# Contexto de build Docker — excluir artefactos, segredos e VCS.
+# (Os Dockerfiles em infra/docker/ copiam apenas os caminhos declarados.)
+
+.git
+.github
+**/.git
+
+# artefactos de build
+**/target/
+**/node_modules/
+**/dist/
+**/__pycache__/
+**/.pytest_cache/
+*.pyc
+
+# segredos / ambiente local (nunca entram na imagem)
+.env
+.env.*
+!.env.example
+**/secrets/
+*.key
+*.pem
+*.p12
+*.jks
+
+# temporários de laboratório / e2e
+tmp/
+*.tmp
+*.log
+
+# IDE / SO
+.vscode/
+.idea/
+.DS_Store

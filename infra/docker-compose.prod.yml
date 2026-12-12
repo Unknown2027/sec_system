@@ -1,0 +1,281 @@
+# FCF Prompt 11 — Stack completo de produção
+# reverse-proxy (Caddy TLS) + dashboard (nginx) + api (Go) + core/forensics (Rust)
+# + pipeline (Go/Kafka) + kafka (SASL/TLS) + postgres + minio (WORM)
+# + otel-collector + prometheus
+# Segredos via env (fail-closed): FCF_JWT_SECRET, FCF_LEGAL_ED25519_SEED,
+# FCF_DECISION_HMAC_KEY, FCF_DATABASE_URL, FCF_FORENSICS_BYOK_KEY, KAFKA_PASSWORD
+
+name: fcf
+
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [edge, app, data]
+
+services:
+  reverse-proxy:
+    image: caddy:2-alpine
+    user: "10001:10001"
+    ports: ["443:443", "80:80"]
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [dashboard, api]
+    networks: [edge, app]
+    <<: *hardening
+    logging: *default-logging
+
+  dashboard:
+    build: { context: .., dockerfile: infra/docker/dashboard.Dockerfile }
+    image: fcf/dashboard:${IMAGE_TAG:-latest}
+    environment: ["VITE_API_BASE_URL=${VITE_API_BASE_URL:-}"]
+    depends_on: [api]
+    networks: [edge, app]
+    <<: *hardening
+    logging: *default-logging
+
+  api:
+    build: { context: .., dockerfile: infra/docker/api.Dockerfile }
+    image: fcf/api:${IMAGE_TAG:-latest}
+    environment:
+      FCF_ENV: production
+      FCF_DATABASE_URL: "postgres://${POSTGRES_USER:-fcf}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD obrigatório}@postgres:5432/${POSTGRES_DB:-fcf}?sslmode=require"
+      FCF_JWT_SECRET: "${FCF_JWT_SECRET:?FCF_JWT_SECRET obrigatório}"
+      FCF_ALLOW_HS256_DEV: "0"
+      FCF_OIDC_JWKS_URL: "${FCF_OIDC_JWKS_URL:-}"
+      FCF_OIDC_ISSUER: "${FCF_OIDC_ISSUER:-}"
+      FCF_OIDC_AUDIENCE: "${FCF_OIDC_AUDIENCE:-}"
+      FCF_LEGAL_ED25519_SEED: "${FCF_LEGAL_ED25519_SEED:?obrigatório}"
+      FCF_DECISION_HMAC_KEY: "${FCF_DECISION_HMAC_KEY:?obrigatório}"
+      FCF_CORE_GRPC_ADDR: "core:50051"
+      FCF_FORENSICS_STORE: "/var/lib/fcf/forensics"
+      FCF_FORENSICS_BIN: "/usr/local/bin/fcf-forensics"
+      FCF_INCIDENT_FEED_CORRELATED: "/var/lib/fcf/feed/telemetry.correlated.jsonl"
+      FCF_INCIDENT_FEED_DECISIONS: "/var/lib/fcf/feed/decisions.jsonl"
+      FCF_OTEL_ENABLED: "${FCF_OTEL_ENABLED:-true}"
+      FCF_OTEL_ENDPOINT: "otel-collector:4318"
+      FCF_LOG_FORMAT: json
+      FCF_METRICS_ADDR: ":9090"
+      FCF_AUTH_TOKEN: "${FCF_AUTH_TOKEN:?FCF_AUTH_TOKEN obrigatório (Bearer p/ API→Core)}"
+      FCF_CORE_INSECURE: "0"
+    depends_on:
+      postgres: { condition: service_healthy }
+      core: { condition: service_healthy }
+      forensics: { condition: service_healthy }
+    volumes: [forensics_store:/var/lib/fcf/forensics, feed_data:/var/lib/fcf/feed]
+    networks: [app, data]
+    <<: *hardening
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fcf-api", "-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  core:
+    build: { context: .., dockerfile: infra/docker/core.Dockerfile }
+    image: fcf/core:${IMAGE_TAG:-latest}
+    environment:
+      # Bind gRPC acessível na rede Docker (0.0.0.0:50051)
+      FCF_CORE_BIND_ADDR: "0.0.0.0:50051"
+      FCF_CORE_GRPC_ADDR: ":50051"
+      FCF_DECISION_HMAC_KEY: "${FCF_DECISION_HMAC_KEY:?obrigatório}"
+      FCF_OTEL_ENABLED: "${FCF_OTEL_ENABLED:-true}"
+      FCF_OTEL_ENDPOINT: "otel-collector:4318"
+      FCF_LOG_FORMAT: json
+      FCF_METRICS_ADDR: ":9090"
+      RUST_LOG: "info"
+    networks: [app, data]
+    <<: *hardening
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fcf-core", "--healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  pipeline:
+    build: { context: .., dockerfile: infra/docker/pipeline.Dockerfile }
+    image: fcf/pipeline:${IMAGE_TAG:-latest}
+    environment:
+      KAFKA_BROKERS: "kafka:9094"
+      FCF_KAFKA_SASL_USERNAME: "${KAFKA_USER:-fcf}"
+      FCF_KAFKA_SASL_PASSWORD: "${KAFKA_PASSWORD:?obrigatório}"
+      FCF_KAFKA_TLS_CA: "/etc/kafka/ca.crt"
+      FCF_OTEL_ENABLED: "${FCF_OTEL_ENABLED:-true}"
+      FCF_OTEL_ENDPOINT: "otel-collector:4318"
+      FCF_LOG_FORMAT: json
+      FCF_METRICS_ADDR: ":9090"
+    depends_on: [kafka]
+    volumes: [./docker/tls/ca.crt:/etc/kafka/ca.crt:ro]
+    networks: [app, data]
+    <<: *hardening
+    logging: *default-logging
+
+  forensics:
+    build: { context: .., dockerfile: infra/docker/forensics.Dockerfile }
+    image: fcf/forensics:${IMAGE_TAG:-latest}
+    environment:
+      FCF_FORENSICS_BYOK_KEY: "${FCF_FORENSICS_BYOK_KEY:?obrigatório (hex 32B)}"
+      FCF_FORENSICS_S3_ENDPOINT: "minio:9000"
+      FCF_FORENSICS_S3_BUCKET: "${FCF_FORENSICS_S3_BUCKET:-fcf-forensics-worm}"
+      FCF_FORENSICS_S3_REGION: "${FCF_FORENSICS_S3_REGION:-us-east-1}"
+      FCF_FORENSICS_S3_USE_TLS: "false"
+      FCF_FORENSICS_OBJECT_LOCK: "GOVERNANCE"
+      FCF_FORENSICS_HTTP_BIND: "0.0.0.0:8087"
+      FCF_FORENSICS_AUTH_TOKEN: "${FCF_FORENSICS_AUTH_TOKEN:?obrigatório (Bearer agent→forensics)}"
+      FCF_FORENSICS_DIR: "/var/lib/fcf/forensics/chain"
+      FCF_FORENSICS_STORE: "/var/lib/fcf/forensics/store"
+      FCF_OTEL_ENABLED: "${FCF_OTEL_ENABLED:-true}"
+      FCF_OTEL_ENDPOINT: "otel-collector:4318"
+      FCF_LOG_FORMAT: json
+      FCF_METRICS_ADDR: ":9091"
+      RUST_LOG: "info"
+    depends_on: [minio]
+    volumes: [forensics_store:/var/lib/fcf/forensics]
+    networks: [app, data]
+    <<: *hardening
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/fcf-forensics", "--healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093,SASL_SSL://:9094"
+      KAFKA_ADVERTISED_LISTENERS: "SASL_SSL://kafka:9094"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "PLAINTEXT:PLAINTEXT,CONTROLLER:SASL_PLAINTEXT,SASL_SSL:SASL_SSL"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_SASL_ENABLED_MECHANISMS: SCRAM-SHA-512
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: SCRAM-SHA-512
+      KAFKA_SSL_KEYSTORE_LOCATION: "/etc/kafka/tls/keystore.p12"
+      KAFKA_SSL_KEYSTORE_PASSWORD: "${KAFKA_KEYSTORE_PASSWORD:?obrigatório}"
+      KAFKA_SSL_TRUSTSTORE_LOCATION: "/etc/kafka/tls/truststore.p12"
+      KAFKA_SSL_TRUSTSTORE_PASSWORD: "${KAFKA_TRUSTSTORE_PASSWORD:?obrigatório}"
+      KAFKA_SSL_CLIENT_AUTH: required
+      KAFKA_SASL_JAAS_CONFIG: "org.apache.kafka.common.security.scram.ScramLoginModule required username=\"${KAFKA_USER:-fcf}\" password=\"${KAFKA_PASSWORD:?obrigatório}\";"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_PARTITIONS: "6"
+      CLUSTER_ID: "fcf-prod-cluster"
+    read_only: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [kafka_data:/var/lib/kafka/data, ./docker/tls:/etc/kafka/tls:ro, ./docker/kafka:/etc/kafka:ro]
+    # Keystore gerado por infra/scripts/gen-tls.sh -> docker/tls/keystore.p12
+    # Users SASL (SCRAM-SHA-512) declarados em docker/kafka/jaas.conf (montado em /etc/kafka/jaas.conf)
+    networks: [data]
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server kafka:9093 --list --command-config /etc/kafka/client.properties >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-fcf}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?obrigatório}"
+      POSTGRES_DB: "${POSTGRES_DB:-fcf}"
+      POSTGRES_INITDB_ARGS: "--auth=scram-sha-256"
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    networks: [data]
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  minio:
+    image: minio/minio:RELEASE.2024-11-07T00-52-20Z
+    command: server --console-address ":9001" /data
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-fcfadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?obrigatório (min 8 chars)}"
+      MINIO_REGION: "${FCF_FORENSICS_S3_REGION:-us-east-1}"
+    volumes: [minio_data:/data]
+    networks: [data]
+    user: "10001:10001"
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: [./docker/otelcol/config.yaml:/etc/otelcol/config.yaml:ro]
+    ports: ["4317:4317", "4318:4318"]
+    networks: [app]
+    logging: *default-logging
+
+  # Init idempotente: cria tópicos Kafka (SASL_SSL) — corre uma vez.
+  kafka-init:
+    image: apache/kafka:3.8.0
+    depends_on:
+      kafka: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP: "kafka:9094"
+      KAFKA_CLIENT_CONFIG: "/etc/kafka/client.properties"
+    volumes:
+      - ./docker/kafka:/etc/kafka:ro
+      - ./scripts/init-topics.sh:/usr/local/bin/init-topics.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/init-topics.sh"]
+    networks: [data]
+    logging: *default-logging
+
+  # Init idempotente: bucket WORM/Object Lock no MinIO — corre uma vez.
+  minio-init:
+    image: minio/mc:RELEASE.2024-11-13T20-31-36Z
+    depends_on:
+      minio: { condition: service_healthy }
+    environment:
+      MINIO_ENDPOINT: "http://minio:9000"
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-fcfadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?obrigatório (min 8 chars)}"
+      FCF_FORENSICS_S3_BUCKET: "${FCF_FORENSICS_S3_BUCKET:-fcf-forensics-worm}"
+      FCF_FORENSICS_OBJECT_LOCK: "GOVERNANCE"
+    volumes:
+      - ./scripts/init-minio-worm.sh:/usr/local/bin/init-minio-worm.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/init-minio-worm.sh"]
+    networks: [data]
+    logging: *default-logging
+
+  prometheus:
+    image: prom/prometheus:v3.0.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=15d"]
+    volumes: [./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro, prometheus_data:/prometheus]
+    ports: ["9090:9090"]
+    networks: [app]
+    depends_on: [otel-collector]
+    logging: *default-logging
+
+volumes:
+  postgres_data: {}
+  kafka_data: {}
+  minio_data: {}
+  caddy_data: {}
+  caddy_config: {}
+  forensics_store: {}
+  feed_data: {}
+  prometheus_data: {}
+
+networks:
+  edge: { driver: bridge }
+  app: { driver: bridge }
+  data: { driver: bridge, internal: true }

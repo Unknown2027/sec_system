@@ -31,14 +31,20 @@ type KafkaConsumer struct {
 // newKafkaConsumer cria um novo consumidor Kafka configurado com o reader
 // (lê do tópico + consumer group) e um forwarder para o Core.
 func newKafkaConsumer(brokers []string, topic, group string, fwd *forwarder) (*KafkaConsumer, error) {
-	reader := kafka.NewReader(kafka.ReaderConfig{
+	tr, _ := kafkaTransport() // Prompt 11: TLS/SASL via env; nil = plano (dev)
+	_ = tr
+	readerCfg := kafka.ReaderConfig{
 		Brokers:       brokers,
 		GroupID:       group,
 		Topic:         topic,
 		MinBytes:      10e3, // 10KB
 		MaxBytes:      10e6, // 10MB
 		QueueCapacity: 100,
-	})
+	}
+	if tr != nil {
+		readerCfg.Dialer = &kafka.Dialer{Timeout: 10 * time.Second, TLS: tr.TLS, SASLMechanism: tr.SASL}
+	}
+	reader := kafka.NewReader(readerCfg)
 
 	return &KafkaConsumer{
 		reader:          reader,
@@ -79,16 +85,29 @@ func (c *KafkaConsumer) run(ctx context.Context) error {
 			continue
 		}
 
+		// Prompt 11: observabilidade por evento.
+		processStart := time.Now()
+		metricEventsReceived.Add(1)
+		if !msg.Timestamp.IsZero() {
+			lagMs := time.Since(msg.Timestamp).Milliseconds()
+			if lagMs < 0 {
+				lagMs = 0
+			}
+			setLag(c.topic, lagMs)
+		}
+
 		event := Event{}
 		dec := json.NewDecoder(bytes.NewReader(msg.Value))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&event); err != nil {
+			metricEventsInvalid.Add(1)
 			log.Printf("evento com formato inválido (offset=%d): %v", msg.Offset, err)
 			continue
 		}
 
 		// Validação do evento.
 		if err := Validate(event); err != nil {
+			metricEventsInvalid.Add(1)
 			log.Printf("evento inválido descartado (offset=%d): %v", msg.Offset, err)
 			continue
 		}
@@ -97,11 +116,17 @@ func (c *KafkaConsumer) run(ctx context.Context) error {
 		// Eventos HIGH/CRITICAL têm prioridade; a decisão é sempre registada.
 		pb := toProtoEvent(event)
 
+		fwdStart := time.Now()
 		decision, err := c.forward.forward(ctx, &pb)
+		histForward.observe(time.Since(fwdStart).Seconds())
+		emitSpan(ctx, "pipeline.forward_to_core", fwdStart)
 		if err != nil {
+			metricForwardErrors.Add(1)
 			log.Printf("falha ao encaminhar evento %s para core: %v", event.EventID, err)
 			continue
 		}
+		metricEventsForwarded.Add(1)
+		metricLastEventMs.Store(time.Now().UnixMilli())
 
 		log.Printf(
 			"evento encaminhado com sucesso (id=%s, kind=%s, severity=%s, client=%s) -> decisão aprovada=%v confiança=%.2f auditoria=%s",
@@ -116,13 +141,17 @@ func (c *KafkaConsumer) run(ctx context.Context) error {
 
 		// Auditoria: publica decisão (id, score, rationale XAI, forense) em `decisions`.
 		if c.publisher != nil {
+			pubStart := time.Now()
 			rec := DecisionRecordFrom(event, decision)
 			if err := c.publisher.PublishDecision(ctx, c.decisionsTopic, rec); err != nil {
+				metricPublishErrors.Add(1)
 				log.Printf("aviso: falha ao publicar decisão %s: %v", rec.DecisionID, err)
 			}
 			if err := c.publisher.PublishForensic(ctx, c.forensicsTopic, rec); err != nil {
+				metricPublishErrors.Add(1)
 				log.Printf("aviso: falha ao publicar forensic %s: %v", rec.ForensicRef, err)
 			}
+			histPublish.observe(time.Since(pubStart).Seconds())
 		}
 
 		// Correlação temporal de kill chain + Threat Intel (allowlist).
@@ -131,6 +160,7 @@ func (c *KafkaConsumer) run(ctx context.Context) error {
 				c.handleIncident(ctx, event, *inc)
 			}
 		}
+		histProcess.observe(time.Since(processStart).Seconds())
 	}
 }
 
@@ -138,9 +168,16 @@ func (c *KafkaConsumer) run(ctx context.Context) error {
 // telemetry.correlated e encaminha o evento correlacionado ao Core.
 func (c *KafkaConsumer) handleIncident(ctx context.Context, trigger Event, inc CorrelatedIncident) {
 	if c.tiEngine != nil && len(c.tiSources) > 0 {
-		for _, ind := range IndicatorsOf(trigger) {
+		// Prompt 7: enriquecer TODOS os indicadores da janela (fallback:
+		// indicadores do evento trigger quando a janela está vazia).
+		inds := inc.Indicators
+		if len(inds) == 0 {
+			inds = IndicatorsOf(trigger)
+		}
+		for _, ind := range dedupeStrings(inds) {
 			inc.ThreatIntel = append(inc.ThreatIntel, c.tiEngine.Enrich(ind, c.tiSources)...)
 		}
+		inc.enrichTI()
 	}
 	log.Printf("cadeia correlacionada %s (%s) em %s -> %s", inc.IncidentID, joinStages(inc.Stages), inc.Host, c.correlatedTopic)
 	if c.publisher != nil {

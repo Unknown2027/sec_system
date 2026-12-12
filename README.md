@@ -22,10 +22,14 @@ integrar como **módulo adicional** em infraestruturas de TI já existentes.
    Toda a resposta automática é **auditável e reversível** — ver o *ledger* de reversibilidade no
    [`core/`](./core).
 
-3. **Resposta ativa ("hack back") é gated.**
+3. **Resposta ativa ("hack back") é gated — e separada por edição.**
    Ações que tocam sistemas **fora do perímetro do cliente** ficam atrás de uma autorização
    legal/jurídica explícita (token assinado + *allowlist* de âmbito). Sem essa autorização o
-   subsistema recusa a ação e regista a recusa. Ver [`ARCHITECTURE.md`](./ARCHITECTURE.md#responsabilidade-e-limites-do-hack-back).
+   subsistema recusa a ação e regista a recusa. A **edição comercial padrão B2B**
+   (`standard_b2b`) **não expõe nem permite ativar** a Camada 3 — só
+   `enterprise_defense`/`authorized_gov` (com parecer jurídico) a habilitam.
+   Ver [`ARCHITECTURE.md`](./ARCHITECTURE.md#responsabilidade-e-limites-do-hack-back) e
+   [`SECURITY.md`](./SECURITY.md).
 
 ---
 
@@ -58,6 +62,28 @@ cp config/feature_flags.yaml config/feature_flags.local.yaml
 
 # 2. (a implementar) Arrancar o stack de desenvolvimento
 # docker compose -f infra/docker/docker-compose.yml up
+
+---
+
+## 🏢 Operação comercial B2B (Prompt 12)
+
+- **Onboarding de tenant** — `POST /api/v1/tenants` (admin+MFA, opt-in
+  `FCF_TENANT_PROVISIONING_ENABLED=1`) ou CLI
+  `infra/scripts/fcf-provision-tenant.sh`: novo `client_id` nasce em política
+  `observe` (INV-1/INV-5), com referência KMS dedicada, utilizador `admin`
+  inicial e guia no Dashboard (*Onboarding Comercial*) que gera o comando do
+  primeiro `fcf-agent`.
+- **Licenciamento/planos/quotas** — `standard`/`pro`/`enterprise` (agentes,
+  retenções, módulos *Core Defense/Deception/ML Scoring/Forensics Pro*) com
+  gates na API e verificação **offline Ed25519** para on-premise
+  (`FCF_LICENSE_PUBLIC_KEY_HEX`).
+- **Relatório Executivo &amp; Compliance** — Dashboard (*Relatório Executivo*):
+  incidentes bloqueados, cobertura de ativos, consentimentos LGPD/GDPR,
+  integridade da cadeia de custódia e SLA/MTTR; exportável HTML/PDF.
+- **Docs de go-live**: [`DEPLOYMENT.md`](./DEPLOYMENT.md) (modelos SaaS/on-prem,
+  quotas, checklist) e [`SECURITY.md`](./SECURITY.md) (modelo de ameaças,
+  matriz de responsabilidades RACI, separação jurídica por edição).
+
 ```
 
 ---

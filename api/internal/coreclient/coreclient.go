@@ -28,11 +28,21 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	corepb "github.com/fcf/api/internal/corepb"
+	"github.com/fcf/api/internal/observability"
 )
+
+// observeGRPC regista latência/erro da chamada gRPC (Prompt 11).
+func observeGRPC(method string, d time.Duration, err error) {
+	observability.Global().ObserveGRPC(method, d, err)
+}
 
 type Client interface {
 	RequestContainmentAction(ctx context.Context, in *corepb.ContainmentActionRequest) (*corepb.ActionPlanResult, error)
 	RollbackAction(ctx context.Context, in *corepb.RollbackRequest) (*corepb.RollbackResult, error)
+	// Prompt 3: sincronização dinâmica de políticas (API → Core) e
+	// inventário de agentes registados no Core.
+	SyncTenantPolicy(ctx context.Context, in *corepb.SyncTenantPolicyRequest) (*corepb.SyncTenantPolicyResponse, error)
+	ListAgents(ctx context.Context, in *corepb.ListAgentsRequest) (*corepb.ListAgentsResponse, error)
 }
 
 type grpcClient struct {
@@ -48,10 +58,28 @@ func (g grpcClient) ctxWithAuth(ctx context.Context) context.Context {
 }
 
 func (g grpcClient) RequestContainmentAction(ctx context.Context, in *corepb.ContainmentActionRequest) (*corepb.ActionPlanResult, error) {
-	return g.c.RequestContainmentAction(g.ctxWithAuth(ctx), in)
+	start := time.Now()
+	resp, err := g.c.RequestContainmentAction(g.ctxWithAuth(ctx), in)
+	observeGRPC("RequestContainmentAction", time.Since(start), err)
+	return resp, err
 }
 func (g grpcClient) RollbackAction(ctx context.Context, in *corepb.RollbackRequest) (*corepb.RollbackResult, error) {
-	return g.c.RollbackAction(g.ctxWithAuth(ctx), in)
+	start := time.Now()
+	resp, err := g.c.RollbackAction(g.ctxWithAuth(ctx), in)
+	observeGRPC("RollbackAction", time.Since(start), err)
+	return resp, err
+}
+func (g grpcClient) SyncTenantPolicy(ctx context.Context, in *corepb.SyncTenantPolicyRequest) (*corepb.SyncTenantPolicyResponse, error) {
+	start := time.Now()
+	resp, err := g.c.SyncTenantPolicy(g.ctxWithAuth(ctx), in)
+	observeGRPC("SyncTenantPolicy", time.Since(start), err)
+	return resp, err
+}
+func (g grpcClient) ListAgents(ctx context.Context, in *corepb.ListAgentsRequest) (*corepb.ListAgentsResponse, error) {
+	start := time.Now()
+	resp, err := g.c.ListAgents(g.ctxWithAuth(ctx), in)
+	observeGRPC("ListAgents", time.Since(start), err)
+	return resp, err
 }
 
 // Offline rejeita qualquer despacho (fail-closed quando o Core não está ligado).
@@ -61,6 +89,12 @@ func (Offline) RequestContainmentAction(_ context.Context, _ *corepb.Containment
 	return nil, fmt.Errorf("coreclient: fcf-core não configurado (CORE_GRPC_ADDR vazio) — fail-closed")
 }
 func (Offline) RollbackAction(_ context.Context, _ *corepb.RollbackRequest) (*corepb.RollbackResult, error) {
+	return nil, fmt.Errorf("coreclient: fcf-core não configurado (CORE_GRPC_ADDR vazio) — fail-closed")
+}
+func (Offline) SyncTenantPolicy(_ context.Context, _ *corepb.SyncTenantPolicyRequest) (*corepb.SyncTenantPolicyResponse, error) {
+	return nil, fmt.Errorf("coreclient: fcf-core não configurado (CORE_GRPC_ADDR vazio) — fail-closed")
+}
+func (Offline) ListAgents(_ context.Context, _ *corepb.ListAgentsRequest) (*corepb.ListAgentsResponse, error) {
 	return nil, fmt.Errorf("coreclient: fcf-core não configurado (CORE_GRPC_ADDR vazio) — fail-closed")
 }
 

@@ -1,0 +1,63 @@
+{{- if .Values.pipeline.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fcf.fullname" . }}-pipeline
+  labels: {{- include "fcf.labels" . | nindent 4 }}
+    app: fcf-pipeline
+spec:
+  replicas: {{ .Values.pipeline.replicaCount }}
+  selector:
+    matchLabels: {{- include "fcf.selectorLabels" . | nindent 6 }}
+      app: fcf-pipeline
+  template:
+    metadata:
+      labels: {{- include "fcf.selectorLabels" . | nindent 8 }}
+        app: fcf-pipeline
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ .Values.observability.metricsPort }}"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: pipeline
+          image: "{{ .Values.pipeline.image.repository }}:{{ .Values.pipeline.image.tag }}"
+          imagePullPolicy: {{ .Values.pipeline.image.pullPolicy }}
+          ports:
+            - name: kafka
+              containerPort: 9090
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.observability.metricsPort }}
+              protocol: TCP
+          env:
+            - name: KAFKA_BROKERS
+              value: "{{ .Values.kafka.brokers }}"
+            - name: FCF_LOG_FORMAT
+              value: "json"
+            - name: FCF_OTEL_ENABLED
+              value: "true"
+            - name: FCF_METRICS_ADDR
+              value: ":{{ .Values.observability.metricsPort }}"
+          envFrom:
+            - secretRef:
+                name: fcf-kafka-tls
+          resources: {{- toYaml .Values.pipeline.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+{{- end }}

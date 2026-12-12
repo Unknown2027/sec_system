@@ -30,7 +30,9 @@ Os detalhes de cada componente estão nos `README.md` respetivos.
   **Desligada por defeito** (`active_response.hack_back.enabled: false`) e protegida por
   `require_legal_authorization`, `scope_allowlist`, token assinado (`legal_authorization_token`),
   aprovação *human-in-the-loop* (4 olhos em ações críticas), audit-decision log prévio e plano de
-  reversibilidade imediata (`rollback_plan`).
+  reversibilidade imediata (`rollback_plan`). **Separação por edição (Prompt 12):** só
+  `enterprise_defense`/`authorized_gov` a expõem; a edição comercial padrão `standard_b2b`
+  recusa sempre (API + Core verificam; build B2B pode omitir a feature `hack-back`).
 - **Camada 4 — Perícia Digital, Atribuição e Cadeia de Custódia (`/forensics`):** selagem
   criptográfica (SHA-256/512 + *ledger* encadeado + WORM/BYOK), correlação interna
   (MAC/ARP/DHCP/IAM) e externa (trio anti-CGNAT `src_ip + src_port + timestamp_utc_ms`, ASN/abuse,
@@ -84,6 +86,9 @@ A capacidade de atuar **fora do perímetro do cliente** (identificar/perseguir o
 funcionalidade de maior risco legal. O FCF aplica defesa em profundidade:
 
 - `active_response.hack_back.enabled` **desligado por predefinição** em [`config/`](./config).
+- **Edição (Prompt 12):** `edition: standard_b2b|enterprise_defense|authorized_gov` em
+  `feature_flags.yaml` e no registo do tenant. Só as duas últimas autorizam a Camada 3;
+  `standard_b2b` (omissão comercial) recusa na API e no Core, mesmo com token válido.
 - Exige `require_legal_authorization: true` + `scope_allowlist` não vazio.
 - Cada execução exige um **token de autorização assinado** ligado a um caso e a um âmbito
   (alvos, técnicas permitidas, janela temporal, jurisdição).
@@ -105,6 +110,25 @@ funcionalidade de maior risco legal. O FCF aplica defesa em profundidade:
 Estes invariantes são aplicados no `/core` e cobertos por testes de contrato nos componentes.
 
 ### Invariantes forenses (Camada 4 — `/forensics`)
+
+## 6. Tenancy comercial, licenciamento e compliance (Prompt 12)
+
+- **Onboarding:** `POST /api/v1/tenants` (admin+MFA do operador, opt-in
+  `FCF_TENANT_PROVISIONING_ENABLED=1`) ou `infra/scripts/fcf-provision-tenant.sh`
+  cria o tenant em política `observe`, com KMS dedicada, admin inicial e plano;
+  o Dashboard (*Onboarding Comercial*) guia os 4 passos até ao primeiro agente.
+- **Planos/quotas/módulos:** `tenant_plans` (migração 000002) guarda
+  `max_active_agents`, retenções e módulos (`core_defense`, `deception`,
+  `ml_scoring`, `forensics_pro`); a API faz gate por módulo quando o plano é
+  enforced (registado ou licença configurada). Licenças **Ed25519 offline**
+  (`FCF_LICENSE_ED25519_SEED` emite, `FCF_LICENSE_PUBLIC_KEY_HEX` verifica)
+  suportam on-premise sem phone-home.
+- **Relatório executivo:** `GET /api/v1/reports/executive` (JSON/HTML)
+  agrega incidentes bloqueados, cobertura vs quota, consentimentos
+  LGPD/GDPR, integridade da cadeia e SLA/MTTR — sem fabricar dados: fontes
+  indisponíveis são marcadas.
+- **Documentação operacional:** [`DEPLOYMENT.md`](./DEPLOYMENT.md) e
+  [`SECURITY.md`](./SECURITY.md) (ameaças, RACI, Go-Live, limitações assumidas).
 
 - **INV-F1 (Imutabilidade):** evidência selada é **append-only/WORM** — nunca editável nem apagável
   pela aplicação; cada registo referencia o hash do anterior (*ledger* encadeado, SHA-256/512).

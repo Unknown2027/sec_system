@@ -25,6 +25,32 @@ use tokio::runtime::Runtime;
 fn main() {
     env_logger::init();
 
+    // Prompt 11: `--healthcheck` p/ Docker distroless (sem shell):
+    // TCP-connect a FCF_CORE_BIND_ADDR (ou FCF_METRICS_ADDR) e sai 0/1.
+    if std::env::args().any(|a| a == "--healthcheck" || a == "-healthcheck") {
+        let target = std::env::var("FCF_CORE_BIND_ADDR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "127.0.0.1:50051".to_string());
+        let target = if target.starts_with(':') {
+            format!("127.0.0.1{target}")
+        } else if target.starts_with("0.0.0.0:") {
+            target.replacen("0.0.0.0", "127.0.0.1", 1)
+        } else {
+            target
+        };
+        match std::net::TcpStream::connect(&target) {
+            Ok(_) => std::process::exit(0),
+            Err(_) => std::process::exit(1),
+        }
+    }
+
+    // Prompt 11: métricas o mais cedo possível (serve() também chama,
+    // idempotente por bind falhar em duplicado apenas com log).
+    fcf_core::obs::init_start_time();
+    fcf_core::obs::start_metrics_server("fcf-core");
+
     // Carrega flags compartilhadas (monitoramento vem false por defeito).
     let cfg = match Config::from_file("config/feature_flags.yaml") {
         Ok(c) => Arc::new(c),
@@ -43,6 +69,15 @@ fn main() {
         }
     };
     let rules = Arc::new(RuleEngine::default());
+    // Prompt 3: políticas dinâmicas por tenant + registro de agentes
+    // (persistidas no mesmo sink de auditoria; fail-closed se indisponível).
+    let policies = match fcf_core::policy_store::PolicyStore::open(&cfg.audit.log_sink) {
+        Ok(p) => Arc::new(p),
+        Err(e) => {
+            eprintln!("erro fatal: policy store não disponível: {e}");
+            std::process::exit(1);
+        }
+    };
     // Passo 2: o serviço de ações recebe a Config real (gates de contenção /
     // deception / triplo fail-closed) e o assinador HMAC de env.
     let actions = match ContainmentActionService::open_with_config(
@@ -57,6 +92,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Prompt 3: o serviço de ações consulta a política dinâmica por tenant.
+    actions.set_policy_store(Arc::clone(&policies));
 
     // --- Caso de teste: evento de exemplo (simula entrada via gRPC) ---
     let event = NormalizedEvent {

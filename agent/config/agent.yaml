@@ -23,7 +23,23 @@ watch_paths:
 canary_files: []
 tarpit_ports: []
 # Atuadores nascem em dry-run (planos de rollback, sem execução destrutiva).
+# Prompt 5: atuação real exige TAMBÉM ordem dry_run=false do Core
+# (automation_level=auto_contain do tenant) — esta é só a trava local.
 actuators_dry_run: true
+# Prompt 5: whitelist essencial preservada por isolate_interface
+# (canal Core/Control Plane, DNS/DHCP). Loopback/link-local sempre passam.
+isolate_whitelist: []
+# Prompt 5: onde quarentenar binários (0600) e onde deixar o spool forense.
+quarantine_dir: "/var/lib/fcf/quarantine"
+# Prompt 5: ingestão direta de snapshots forenses (vazio = só spool local).
+forensics_endpoint: ""
+
+# Prompt 6: spool persistente (ring buffer) — telemetria não se perde se o
+# Core/rede ficar indisponível; backoff exponencial + jitter no retry.
+# spool_dir: diretório do spool (default /var/lib/fcf/spool)
+spool_dir: "/tmp/fcf-spool"
+# spool_max_bytes: limite do anel (0 = ilimitado; ex.: 104857600 = 100MB)
+spool_max_bytes: 104857600
 
 # Feature flags partilhadas (espelho de /config/feature_flags.yaml,
 # com a forma esperada por fcf_core::config::Config).

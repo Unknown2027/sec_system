@@ -4,10 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-# Passo 5: inferencia ONNX real via tract-onnx. Sem esta flag (ou sem
-# ficheiro .onnx), o Core usa a reconstrucao linear deterministica a partir
-# de ml/artifacts/coefficients.json — mesma matematica, zero dependencia nativa.
+# Prompt 8: ml-onnx por defeito (builds release/testes); sem .onnx usa-se a
+# reconstrucao linear de coefficients.json. Desativar: --no-default-features.
+default = ["ml-onnx", "hack-back"]
 ml-onnx = ["dep:tract-onnx"]
+# Prompt 12: separação jurídica da Camada 3. Fora de enterprise_defense/
+# authorized_gov, hack_back recusa sempre (ver config.rs). Builds B2B sem
+# Camada 3: --no-default-features --features ml-onnx (sem "hack-back").
+hack-back = []
 
 [dependencies]
 # gRPC / protobuf
@@ -20,6 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+# Prompt 7: motor de regras dinâmico (operador regex sobre atributos/payload)
+regex = "1"
 
 # Assinatura de decisões / tokens legais (HMAC-SHA256, configurável via env)
 hmac = "0.12"

@@ -16,6 +16,23 @@ export FCF_API_ADDR=:8086
 go run ./cmd/fcf-api
 ```
 
+## Persistência PostgreSQL (multi-tenancy)
+
+Sem `FCF_DATABASE_URL`, a API usa `MemoryStore` (dev/testes). Em produção
+(`FCF_ENV=production`) a ausência de `FCF_DATABASE_URL` é **fatal**
+(fail-closed: nunca estado volátil em produção). Com a URL definida,
+`PostgresStore` (pgx/v5) aplica as migrações versionadas de
+`api/migrations/` (formato `golang-migrate`, `schema_migrations`,
+idempotente, advisory lock) e persiste todas as tabelas
+(`tenants, users, postures, optins, protected_assets, canaries, approvals,
+legal_tokens, pending_actions, incidents, audit_log, agents`).
+Queries 100% parametrizadas; `audit_log` é append-only (trigger +
+`REVOKE`), encadeado por SHA-256 **por tenant** sob
+`pg_advisory_xact_lock`. Serviço Postgres (com healthcheck) em
+`infra/kafka/docker-compose.yml`: `docker compose up -d postgres`.
+`users`/`incidents`/`agents` têm schema provisionado mas ainda sem
+endpoints (contrato HTTP atual inalterado).
+
 ## Endpoints
 
 | Método | Path | Papéis | Notas |
@@ -59,4 +76,6 @@ qualquer `client_id` divergente no pedido é recusado (403) e auditado.
 
 ```bash
 go test ./...   # isolamento, ativo protegido, 4-olhos+token, kill-switch, RBAC forense, store Rust (precedência/fallback/cadeia@seq)
+# Integração PostgreSQL (opcional):
+FCF_TEST_DATABASE_URL='postgres://fcf:fcf-dev-password@localhost:5432/fcf?sslmode=disable' go test ./internal/store/ -run TestPostgres -v
 ```

@@ -22,6 +22,10 @@ const (
 	CoreDecisionService_HandleNormalizedEvent_FullMethodName    = "/fcf.core.v1.CoreDecisionService/HandleNormalizedEvent"
 	CoreDecisionService_RequestContainmentAction_FullMethodName = "/fcf.core.v1.CoreDecisionService/RequestContainmentAction"
 	CoreDecisionService_RollbackAction_FullMethodName           = "/fcf.core.v1.CoreDecisionService/RollbackAction"
+	CoreDecisionService_SyncTenantPolicy_FullMethodName         = "/fcf.core.v1.CoreDecisionService/SyncTenantPolicy"
+	CoreDecisionService_RegisterAgent_FullMethodName            = "/fcf.core.v1.CoreDecisionService/RegisterAgent"
+	CoreDecisionService_AgentHeartbeat_FullMethodName           = "/fcf.core.v1.CoreDecisionService/AgentHeartbeat"
+	CoreDecisionService_ListAgents_FullMethodName               = "/fcf.core.v1.CoreDecisionService/ListAgents"
 )
 
 // CoreDecisionServiceClient is the client API for CoreDecisionService service.
@@ -31,12 +35,29 @@ type CoreDecisionServiceClient interface {
 	// Recebe um evento normalizado e retorna uma decisão aprovada ou rejeitada,
 	// juntamente com um score de confiança e referência ao audit-decision log.
 	HandleNormalizedEvent(ctx context.Context, in *NormalizedEvent, opts ...grpc.CallOption) (*Decision, error)
-	// Interface de "ação de contenção". No dry-run actual, apenas regista
-	// a decisão/plano de reversibilidade. Não executa ações destrutivas.
+	// Interface de "ação de contenção". Em dry-run apenas regista a
+	// decisão/plano de reversibilidade. Em auto_contain, enfileira também a
+	// ordem assinada para execução real e reversível pelo agente.
 	RequestContainmentAction(ctx context.Context, in *ContainmentActionRequest, opts ...grpc.CallOption) (*ActionPlanResult, error)
 	// Kill-switch / rollback por ação, decisão ou caso legal (Ledger de
-	// Reversibilidade). Idempotente; apenas marca o dry-run como revertido.
+	// Reversibilidade). Idempotente; marca a ação como revertida e enfileira
+	// ordens de rollback assinadas para os agentes (Prompt 5).
 	RollbackAction(ctx context.Context, in *RollbackRequest, opts ...grpc.CallOption) (*RollbackResult, error)
+	// Control Plane (api) envia snapshot completo da política do tenant
+	// (postura, opt-ins com consentimento, ativos protegidos, canaries,
+	// deception) com revisão monotônica. O Core persiste por client_id e
+	// aplica em tempo de execução (RuleEngine + ContainmentActionService);
+	// revisões obsoletas (<= atual) são rejeitadas.
+	SyncTenantPolicy(ctx context.Context, in *SyncTenantPolicyRequest, opts ...grpc.CallOption) (*SyncTenantPolicyResponse, error)
+	// Agente regista-se no arranque (agent_id, client_id, OS, versão, sensores)
+	// e recebe a política mais recente do tenant + comandos pendentes.
+	RegisterAgent(ctx context.Context, in *RegisterAgentRequest, opts ...grpc.CallOption) (*AgentSyncResponse, error)
+	// Heartbeat periódico do agente: atualiza saúde/sensores e recebe a
+	// revisão mais recente da política/flags e comandos pendentes (assinados).
+	AgentHeartbeat(ctx context.Context, in *AgentHeartbeatRequest, opts ...grpc.CallOption) (*AgentSyncResponse, error)
+	// Inventário de agentes registados (usado por GET /api/v1/agents no Control
+	// Plane). Filtro opcional por tenant; vazio = todos.
+	ListAgents(ctx context.Context, in *ListAgentsRequest, opts ...grpc.CallOption) (*ListAgentsResponse, error)
 }
 
 type coreDecisionServiceClient struct {
@@ -77,6 +98,46 @@ func (c *coreDecisionServiceClient) RollbackAction(ctx context.Context, in *Roll
 	return out, nil
 }
 
+func (c *coreDecisionServiceClient) SyncTenantPolicy(ctx context.Context, in *SyncTenantPolicyRequest, opts ...grpc.CallOption) (*SyncTenantPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncTenantPolicyResponse)
+	err := c.cc.Invoke(ctx, CoreDecisionService_SyncTenantPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *coreDecisionServiceClient) RegisterAgent(ctx context.Context, in *RegisterAgentRequest, opts ...grpc.CallOption) (*AgentSyncResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AgentSyncResponse)
+	err := c.cc.Invoke(ctx, CoreDecisionService_RegisterAgent_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *coreDecisionServiceClient) AgentHeartbeat(ctx context.Context, in *AgentHeartbeatRequest, opts ...grpc.CallOption) (*AgentSyncResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AgentSyncResponse)
+	err := c.cc.Invoke(ctx, CoreDecisionService_AgentHeartbeat_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *coreDecisionServiceClient) ListAgents(ctx context.Context, in *ListAgentsRequest, opts ...grpc.CallOption) (*ListAgentsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListAgentsResponse)
+	err := c.cc.Invoke(ctx, CoreDecisionService_ListAgents_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoreDecisionServiceServer is the server API for CoreDecisionService service.
 // All implementations must embed UnimplementedCoreDecisionServiceServer
 // for forward compatibility.
@@ -84,12 +145,29 @@ type CoreDecisionServiceServer interface {
 	// Recebe um evento normalizado e retorna uma decisão aprovada ou rejeitada,
 	// juntamente com um score de confiança e referência ao audit-decision log.
 	HandleNormalizedEvent(context.Context, *NormalizedEvent) (*Decision, error)
-	// Interface de "ação de contenção". No dry-run actual, apenas regista
-	// a decisão/plano de reversibilidade. Não executa ações destrutivas.
+	// Interface de "ação de contenção". Em dry-run apenas regista a
+	// decisão/plano de reversibilidade. Em auto_contain, enfileira também a
+	// ordem assinada para execução real e reversível pelo agente.
 	RequestContainmentAction(context.Context, *ContainmentActionRequest) (*ActionPlanResult, error)
 	// Kill-switch / rollback por ação, decisão ou caso legal (Ledger de
-	// Reversibilidade). Idempotente; apenas marca o dry-run como revertido.
+	// Reversibilidade). Idempotente; marca a ação como revertida e enfileira
+	// ordens de rollback assinadas para os agentes (Prompt 5).
 	RollbackAction(context.Context, *RollbackRequest) (*RollbackResult, error)
+	// Control Plane (api) envia snapshot completo da política do tenant
+	// (postura, opt-ins com consentimento, ativos protegidos, canaries,
+	// deception) com revisão monotônica. O Core persiste por client_id e
+	// aplica em tempo de execução (RuleEngine + ContainmentActionService);
+	// revisões obsoletas (<= atual) são rejeitadas.
+	SyncTenantPolicy(context.Context, *SyncTenantPolicyRequest) (*SyncTenantPolicyResponse, error)
+	// Agente regista-se no arranque (agent_id, client_id, OS, versão, sensores)
+	// e recebe a política mais recente do tenant + comandos pendentes.
+	RegisterAgent(context.Context, *RegisterAgentRequest) (*AgentSyncResponse, error)
+	// Heartbeat periódico do agente: atualiza saúde/sensores e recebe a
+	// revisão mais recente da política/flags e comandos pendentes (assinados).
+	AgentHeartbeat(context.Context, *AgentHeartbeatRequest) (*AgentSyncResponse, error)
+	// Inventário de agentes registados (usado por GET /api/v1/agents no Control
+	// Plane). Filtro opcional por tenant; vazio = todos.
+	ListAgents(context.Context, *ListAgentsRequest) (*ListAgentsResponse, error)
 	mustEmbedUnimplementedCoreDecisionServiceServer()
 }
 
@@ -108,6 +186,18 @@ func (UnimplementedCoreDecisionServiceServer) RequestContainmentAction(context.C
 }
 func (UnimplementedCoreDecisionServiceServer) RollbackAction(context.Context, *RollbackRequest) (*RollbackResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method RollbackAction not implemented")
+}
+func (UnimplementedCoreDecisionServiceServer) SyncTenantPolicy(context.Context, *SyncTenantPolicyRequest) (*SyncTenantPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncTenantPolicy not implemented")
+}
+func (UnimplementedCoreDecisionServiceServer) RegisterAgent(context.Context, *RegisterAgentRequest) (*AgentSyncResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegisterAgent not implemented")
+}
+func (UnimplementedCoreDecisionServiceServer) AgentHeartbeat(context.Context, *AgentHeartbeatRequest) (*AgentSyncResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AgentHeartbeat not implemented")
+}
+func (UnimplementedCoreDecisionServiceServer) ListAgents(context.Context, *ListAgentsRequest) (*ListAgentsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListAgents not implemented")
 }
 func (UnimplementedCoreDecisionServiceServer) mustEmbedUnimplementedCoreDecisionServiceServer() {}
 func (UnimplementedCoreDecisionServiceServer) testEmbeddedByValue()                             {}
@@ -184,6 +274,78 @@ func _CoreDecisionService_RollbackAction_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoreDecisionService_SyncTenantPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncTenantPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoreDecisionServiceServer).SyncTenantPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoreDecisionService_SyncTenantPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoreDecisionServiceServer).SyncTenantPolicy(ctx, req.(*SyncTenantPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CoreDecisionService_RegisterAgent_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterAgentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoreDecisionServiceServer).RegisterAgent(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoreDecisionService_RegisterAgent_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoreDecisionServiceServer).RegisterAgent(ctx, req.(*RegisterAgentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CoreDecisionService_AgentHeartbeat_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AgentHeartbeatRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoreDecisionServiceServer).AgentHeartbeat(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoreDecisionService_AgentHeartbeat_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoreDecisionServiceServer).AgentHeartbeat(ctx, req.(*AgentHeartbeatRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CoreDecisionService_ListAgents_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListAgentsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoreDecisionServiceServer).ListAgents(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoreDecisionService_ListAgents_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoreDecisionServiceServer).ListAgents(ctx, req.(*ListAgentsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CoreDecisionService_ServiceDesc is the grpc.ServiceDesc for CoreDecisionService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -202,6 +364,22 @@ var CoreDecisionService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RollbackAction",
 			Handler:    _CoreDecisionService_RollbackAction_Handler,
+		},
+		{
+			MethodName: "SyncTenantPolicy",
+			Handler:    _CoreDecisionService_SyncTenantPolicy_Handler,
+		},
+		{
+			MethodName: "RegisterAgent",
+			Handler:    _CoreDecisionService_RegisterAgent_Handler,
+		},
+		{
+			MethodName: "AgentHeartbeat",
+			Handler:    _CoreDecisionService_AgentHeartbeat_Handler,
+		},
+		{
+			MethodName: "ListAgents",
+			Handler:    _CoreDecisionService_ListAgents_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

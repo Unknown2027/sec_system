@@ -4,7 +4,8 @@
     "origin": "synthetic",
     "n_real_rows": 0,
     "n_synthetic_rows": 4000,
-    "eligible_for_production": false
+    "eligible_for_production": false,
+    "requires_real_rows": true
   },
   "n_train": 3000,
   "n_test": 1000,
@@ -69,10 +70,57 @@
     "attr_has_dst_port",
     "attr_has_event_count"
   ],
+  "model_kind": "logreg",
+  "critical_recall": 1.0,
+  "score_distribution_test": {
+    "bins": [
+      0.0,
+      0.1,
+      0.3,
+      0.5,
+      0.7,
+      0.9,
+      1.01
+    ],
+    "counts": [
+      500,
+      0,
+      0,
+      0,
+      0,
+      500
+    ],
+    "total": 1000,
+    "mean": 0.5000303116777562,
+    "frac_ge_0.5": 0.5
+  },
+  "score_baseline_train": {
+    "bins": [
+      0.0,
+      0.1,
+      0.3,
+      0.5,
+      0.7,
+      0.9,
+      1.01
+    ],
+    "counts": [
+      1500,
+      0,
+      0,
+      0,
+      0,
+      1500
+    ],
+    "total": 3000,
+    "mean": 0.5000145326136057,
+    "frac_ge_0.5": 0.5
+  },
   "gates": {
     "scorer_f1_min": 0.85,
-    "scorer_fpr_max": 0.05,
-    "stage_accuracy_min": 0.8
+    "scorer_fpr_max": 0.02,
+    "stage_accuracy_min": 0.8,
+    "critical_recall_min": 0.9
   },
   "gates_passed": true
 }

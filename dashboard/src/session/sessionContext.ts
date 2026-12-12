@@ -6,7 +6,10 @@ export type DataMode = 'real' | 'simulation'
 export interface SessionState {
   identity: SessionIdentity | null
   mode: DataMode
-  login: (token: string) => void
+  /** false enquanto tenta restaurar a sessão por cookie (GET /auth/session). */
+  booting: boolean
+  /** Troca o access token do IdP por sessão cookie (sem guardar o JWT). */
+  loginComToken: (accessToken: string) => Promise<void>
   loginSimulation: () => void
   logout: () => void
   setMode: (m: DataMode) => void

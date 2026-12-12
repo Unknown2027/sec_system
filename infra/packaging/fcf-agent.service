@@ -1,0 +1,46 @@
+[Unit]
+Description=FCF Endpoint Agent
+Documentation=https://github.com/fcf/sec_system
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fcf-agent
+Group=fcf-agent
+ExecStartPre=/usr/bin/fcf-agent --verify-integrity /usr/lib/fcf-agent/fcf-agent
+ExecStart=/usr/bin/fcf-agent /etc/fcf/agent.yaml
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=60
+StartLimitBurst=5
+# Hardening (Prompt 6, Req. 4)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+# Leitura necessária: /proc (sensores), /etc/fcf (config).
+ReadOnlyPaths=/etc/fcf
+ReadWritePaths=/var/lib/fcf
+# Capacidade: nftables (block_ip) requer CAP_NET_ADMIN; signals CAP_KILL.
+AmbientCapabilities=CAP_NET_ADMIN CAP_KILL
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_KILL CAP_AUDIT_CONTROL
+# Limites de recursos (baixo overhead comercial).
+LimitNOFILE=4096
+TasksMax=64
+MemoryMax=256M
+Environment=FCF_SPOOL_DIR=/var/lib/fcf/spool
+Environment=FCF_SPOOL_MAX_BYTES=104857600
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fcf-agent
+
+[Install]
+WantedBy=multi-user.target

@@ -77,6 +77,30 @@ services:
   #     kafka:
   #       condition: service_healthy
 
+  # ---------------------------------------------------------------------------
+  # PostgreSQL do Control Plane (Passo 10/persistência): estado durável da API
+  # (tenants, postures, approvals, audit_log append-only, ...). DSN da API:
+  #   FCF_DATABASE_URL=postgres://fcf:***@localhost:5432/fcf?sslmode=disable
+  postgres:
+    image: postgres:16-alpine
+    container_name: fcf-postgres
+    hostname: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: fcf
+      POSTGRES_USER: fcf
+      POSTGRES_PASSWORD: "${FCF_PG_PASSWORD:-fcf-dev-password}"  # dev only; override em produção
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fcf -d fcf"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   kafka_data:
+    driver: local
+  postgres_data:
     driver: local

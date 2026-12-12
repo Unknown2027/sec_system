@@ -4,9 +4,11 @@ use crate::AgentState;
 use crate::deception::{now_utc_ms, CanarySpec, DeceptionSensor};
 use fcf_core::{NormalizedEvent, Severity};
 use log::{info, warn};
+use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::SystemTime;
 use sysinfo::{Networks, System};
 use uuid::Uuid;
@@ -38,7 +40,7 @@ impl EndpointSensorEngine {
         let networks = Networks::new_with_refreshed_list();
         let file_sensor = FileSensor::new(
             state.config.watch_paths.iter().map(PathBuf::from).collect(),
-        );
+        ).expect("FileSensor::new nunca falha (fail-open)");
         // Cyber Deception só com flags explícitas (INV-1/INV-5): canários
         // exigem `deception.enabled && deception.canary_tokens`; tarpit exige
         // `deception.enabled && deception.tarpit`.
@@ -260,7 +262,20 @@ impl EndpointSensorEngine {
     /// configurados (`watch_paths`). O primeiro varrimento apenas memoriza o
     /// estado inicial (prime) para não emitir uma rajada de eventos.
     pub fn collect_file_telemetry(&mut self) -> Vec<NormalizedEvent> {
-        let changes = self.file_sensor.scan();
+        // Prioriza eventos do watcher notify (tempo real, baixo overhead);
+        // se não houver, faz varredura periódica (fallback / priming inicial).
+        let drained = self.file_sensor.drain_events();
+        let from_notify = !drained.is_empty();
+        let mut changes = if from_notify { drained } else { self.file_sensor.scan() };
+        // Deduplica por caminho dentro do ciclo e classifica pelo estado
+        // real (snapshot): novo→created, existente→modified, ausente→deleted.
+        // Corrigir rajadas inotify (Create+Modify pela mesma escrita) e
+        // eventos residuais entre ciclos. O scan() já classifica certo —
+        // reclassify só se aplica aos eventos do notify.
+        changes = dedup_last(changes);
+        if from_notify {
+            changes = self.file_sensor.reclassify(changes);
+        }
         let burst = changes.iter().filter(|c| c.change != FileChangeKind::Modified).count();
         let mut events: Vec<NormalizedEvent> = changes.into_iter().map(|change| {
                 let mut attrs = HashMap::new();
@@ -378,6 +393,33 @@ impl FileChangeKind {
     }
 }
 
+/// Um evento por caminho por ciclo, com o tipo mais recente da rajada
+/// (Deleted > Modified > Created). Corrigir rajadas inotify (Create+Modify
+/// pela mesma escrita) e eventos residuais entre ciclos.
+pub fn dedup_last(changes: Vec<FileChange>) -> Vec<FileChange> {
+    let rank = |k: FileChangeKind| match k {
+        FileChangeKind::Created => 0u8,
+        FileChangeKind::Modified => 1u8,
+        FileChangeKind::Deleted => 2u8,
+    };
+    let mut best: HashMap<PathBuf, (u8, FileChange)> = HashMap::new();
+    let mut order: Vec<PathBuf> = Vec::new();
+    for c in changes {
+        let entry = best.entry(c.path.clone());
+        let r = rank(c.change);
+        match entry {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                order.push(c.path.clone());
+                v.insert((r, c));
+            }
+            std::collections::hash_map::Entry::Occupied(mut o) => {
+                if r >= o.get().0 { o.insert((r, c)); }
+            }
+        }
+    }
+    order.into_iter().filter_map(|p| best.remove(&p).map(|(_, c)| c)).collect()
+}
+
 #[derive(Clone, Copy)]
 struct FileMeta {
     size: u64,
@@ -391,19 +433,91 @@ pub struct FileSensor {
     watch_paths: Vec<PathBuf>,
     snapshot: HashMap<PathBuf, FileMeta>,
     primed: bool,
+    /// Watcher orientado a eventos (notify). `None` se não pôde criar (falha
+    /// silenciosa — varredura periódica continua como fallback).
+    watcher: Option<RecommendedWatcher>,
+    /// Canal de recepção de eventos do notify.
+    rx: Option<mpsc::Receiver<notify::Result<notify::Event>>>,
 }
 
 impl FileSensor {
-    pub fn new(watch_paths: Vec<PathBuf>) -> Self {
-        Self {
+    pub fn new(watch_paths: Vec<PathBuf>) -> anyhow::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let watcher = RecommendedWatcher::new(tx, Config::default())
+            .map_err(|e| anyhow::anyhow!("notify watcher indisponível: {e}"))
+            .ok(); // fail-open
+        let mut sensor = Self {
             watch_paths,
             snapshot: HashMap::new(),
             primed: false,
+            watcher,
+            rx: Some(rx),
+        };
+        // Registra cada caminho observado (diretório, recursivo).
+        if let Some(w) = &mut sensor.watcher {
+            for root in &sensor.watch_paths {
+                let _ = w.watch(root.as_path(), RecursiveMode::Recursive);
+            }
         }
+        Ok(sensor)
+    }
+
+    /// Drena eventos pendentes do watcher notify (tempo real, baixo overhead).
+    /// Se o watcher não estiver disponível ou não houver eventos, devolve vazio.
+    pub fn drain_events(&mut self) -> Vec<FileChange> {
+        let mut changes = Vec::new();
+        if let Some(rx) = &self.rx {
+            while let Ok(Ok(ev)) = rx.try_recv() {
+                let kind = match ev.kind {
+                    EventKind::Create(_) => FileChangeKind::Created,
+                    EventKind::Modify(_) => FileChangeKind::Modified,
+                    EventKind::Remove(_) => FileChangeKind::Deleted,
+                    _ => continue,
+                };
+                for path in &ev.paths {
+                    changes.push(FileChange {
+                        path: path.clone(),
+                        change: kind,
+                        size: 0,
+                    });
+                }
+            }
+        }
+        changes
+    }
+
+    /// Reclassifica eventos drenados pelo estado real do disco vs snapshot:
+    /// caminho não estava no snapshot e existe → Created; já estava → Modified;
+    /// caminho no snapshot mas não existe → Deleted. Semântica idêntica ao `scan()`.
+    pub fn reclassify(&mut self, changes: Vec<FileChange>) -> Vec<FileChange> {
+        let mut out = Vec::with_capacity(changes.len());
+        for mut c in changes {
+            let exists = c.path.exists();
+            let was_known = self.snapshot.contains_key(&c.path);
+            c.change = match (exists, was_known) {
+                (true, false) => FileChangeKind::Created,
+                (true, true) => FileChangeKind::Modified,
+                (false, _) => FileChangeKind::Deleted,
+            };
+            if exists {
+                if let Ok(m) = fs::metadata(&c.path) {
+                    c.size = m.len();
+                    self.snapshot.insert(c.path.clone(), FileMeta {
+                        size: m.len(),
+                        modified: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    });
+                }
+            } else {
+                self.snapshot.remove(&c.path);
+            }
+            out.push(c);
+        }
+        out
     }
 
     /// Varrimento dos caminhos observados. Devolve as alterações desde o
     /// varrimento anterior (vazio no primeiro varrimento, que apenas memoriza).
+    /// Mantido como fallback quando o watcher não está disponível ou não emite.
     pub fn scan(&mut self) -> Vec<FileChange> {
         let mut current = Vec::new();
         let mut budget = MAX_FILES_PER_SCAN;

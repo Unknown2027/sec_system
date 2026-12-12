@@ -65,6 +65,11 @@ export function isCounterOffensive(action: string): boolean {
 
 export function fourEyesReady(approval: Approval | null): boolean {
   if (!approval) return false
+  // Só conta como pronto se o servidor marcou approved COM 2 identidades
+  // distintas (requester != confirmer). Lista local nunca basta.
+  if (approval.status !== 'approved') return false
+  if (!approval.requester_subject || !approval.confirmer_subject) return false
+  if (approval.requester_subject === approval.confirmer_subject) return false
   const distinct = new Set(approval.approvers.filter(Boolean))
   return distinct.size >= 2
 }

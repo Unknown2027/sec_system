@@ -1,11 +1,17 @@
-//! Etapa 2 — Primitivas criptográficas: SHA-256/512, envelope encryption
-//! (BYOK/KMS via chave por cliente) e assinatura Ed25519 do ledger.
+//! Etapa 2 + Prompt 9 — Primitivas criptográficas: SHA-256/512, envelope
+//! encryption (BYOK/KMS por cliente) e assinatura Ed25519 do ledger.
 //!
-//! Envelope encryption: para cada artefacto gera-se uma **DEK aleatória**
-//! (ChaCha20-Poly1305, AEAD) que cifra o blob; a DEK é embrulhada (wrap)
-//! com a **KEK do cliente** (`FCF_FORENSICS_BYOK_<CLIENT_ID>` em dev, ou
-//! `key_id` de KMS em produção — a interface `KeyProvider` isola o segredo).
-//! Sem chave configurada o serviço recusa cifrar (fail-closed, INV-F4).
+//! Envelope: DEK aleatória cifra o blob (ChaCha20-Poly1305); a DEK é embrulhada
+//! pela **KEK do tenant** através de `KeyProvider`:
+//!  - `EnvKeyProvider` (dev): KEK 32B em env `FCF_FORENSICS_BYOK_<CLIENT_ID>`
+//!    (ou `FCF_FORENSICS_BYOK_KEY` single-tenant) — wrap local como antes.
+//!  - `VaultTransitKeyProvider`: Vault Transit `encrypt`/`decrypt` (KEK no Vault;
+//!    a app só vê ciphertext do embrulho + key_id). Token só de env/file.
+//!  - `AwsKmsKeyProvider`: KMS `GenerateDataKey`/`Decrypt` (SigV4 manual em
+//!    `enterprise`); credenciais só de env (`AWS_ACCESS_KEY_ID` …).
+//! **INV-F4:** com provedor externo a KEK nunca reside na aplicação nem em
+//! ficheiros de configuração — só o DEK embrulhado trafega/transita.
+//! Sem chave/credenciais o serviço recusa cifrar/descifrar (fail-closed).
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chacha20poly1305::{
@@ -59,14 +65,31 @@ pub struct SealedBlob {
     pub key_id: String,
 }
 
-/// Provider de chaves por cliente (KEK). Em dev lê de variáveis de ambiente
-/// `FCF_FORENSICS_BYOK_<CLIENT_ID>` (hex 32 bytes); em produção seria um
-/// KMS — a interface mantém-se, o segredo nunca é hardcoded (INV-F4).
-pub struct KeyProvider {
+/// Interface real de provedor de chaves (Prompt 9): a KEK vive **no provedor**
+/// externo (Vault/KMS) ou, só em dev, em memória a partir de env. O emissor
+/// nunca conhece a KEK — recebe/devolve apenas DEK embrulhada opaca.
+pub trait KeyProvider: Send + Sync {
+    /// Embrulha `dek` pela KEK do tenant ⇒ (embrulho_hex|"vault:v1:…", key_id).
+    fn wrap_dek(&self, client_id: &str, dek: &[u8]) -> anyhow::Result<(String, String)>;
+    /// Desembrulha `wrapped` (formato devisto por `wrap_dek`) ⇒ DEK.
+    fn unwrap_dek(&self, client_id: &str, wrapped: &str) -> anyhow::Result<Vec<u8>>;
+    /// `key_id` público da KEK do tenant (sem segredo).
+    fn key_id_for(&self, client_id: &str) -> Option<String>;
+    /// Há chave configurada para o tenant? (gate fail-closed INV-F4 — barato, sem rede).
+    fn has_key(&self, client_id: &str) -> bool {
+        self.key_id_for(client_id).is_some()
+    }
+    /// Nome do provedor p/ auditoria (`env` | `vault-transit` | `aws-kms`).
+    fn provider_name(&self) -> &'static str;
+}
+
+/// Provider dev (Env): KEKs 32B em memória lidas de env — **apenas desenvolvimento**.
+pub struct EnvKeyProvider {
     keys: BTreeMap<String, (String, [u8; 32])>, // client_id -> (key_id, kek)
 }
 
-impl KeyProvider {
+/// Compat histórica: `KeyProvider` era o struct dev — agora é a trait.
+impl EnvKeyProvider {
     /// Constrói a partir do ambiente. `default_client` pode registar a sua
     /// chave em `FCF_FORENSICS_BYOK_KEY` (hex) quando não há sufixo por tenant.
     pub fn from_env() -> Self {
@@ -120,73 +143,269 @@ impl KeyProvider {
     }
 }
 
+impl KeyProvider for EnvKeyProvider {
+    fn wrap_dek(&self, client_id: &str, dek: &[u8]) -> anyhow::Result<(String, String)> {
+        let (key_id, kek) = self
+            .kek_for(client_id)
+            .ok_or_else(|| anyhow::anyhow!("sem chave BYOK para o tenant '{client_id}' (fail-closed)"))?;
+        let wrap_nonce = random_bytes(NONCE_LEN);
+        let wrap_cipher = ChaCha20Poly1305::new(Key::from_slice(&kek));
+        let wrapped = wrap_cipher
+            .encrypt(Nonce::from_slice(&wrap_nonce), Payload { msg: dek, aad: b"fcf-forensics:dek-wrap" })
+            .map_err(|e| anyhow::anyhow!("wrap da DEK falhou: {e}"))?;
+        let mut out = wrap_nonce;
+        out.extend_from_slice(&wrapped);
+        Ok((hex::encode(out), key_id))
+    }
+
+    fn unwrap_dek(&self, client_id: &str, wrapped: &str) -> anyhow::Result<Vec<u8>> {
+        let (_key_id, kek) = self
+            .kek_for(client_id)
+            .ok_or_else(|| anyhow::anyhow!("sem chave BYOK para o tenant '{client_id}'"))?;
+        let raw = hex::decode(wrapped)?;
+        if raw.len() < NONCE_LEN + 16 {
+            anyhow::bail!("DEK embrulhada corrompida");
+        }
+        let (wrap_nonce, wrap_ct) = raw.split_at(NONCE_LEN);
+        let wrap_cipher = ChaCha20Poly1305::new(Key::from_slice(&kek));
+        wrap_cipher
+            .decrypt(Nonce::from_slice(wrap_nonce), Payload { msg: wrap_ct, aad: b"fcf-forensics:dek-wrap" })
+            .map_err(|e| anyhow::anyhow!("unwrap da DEK falhou (chave/AAD errado?): {e}"))
+    }
+
+    fn key_id_for(&self, client_id: &str) -> Option<String> {
+        self.kek_for(client_id).map(|(id, _)| id)
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "env"
+    }
+}
+
+/// HashiCorp Vault Transit: KEK gerada/mantida no Vault (transit engine);
+/// a app recebe/devolve apenas `"vault:v1:<base64>"` + `key_id` público.
+/// Token: env `FCF_VAULT_TOKEN` ou ficheiro `FCF_VAULT_TOKEN_FILE` (nunca config-repo).
+pub struct VaultTransitKeyProvider {
+    addr: String,
+    transit_key: String,
+    token: String,
+    key_id: String,
+}
+
+impl VaultTransitKeyProvider {
+    pub fn new(addr: String, transit_key: String, token: String) -> Self {
+        let key_id = format!("vault:{}/transit/keys/{}", addr.trim_end_matches('/'), transit_key);
+        Self { addr: addr.trim_end_matches('/').to_string(), transit_key, token, key_id }
+    }
+
+    /// Lê configuração de env: `FCF_VAULT_ADDR`, `FCF_VAULT_TRANSIT_KEY` (ou
+    /// `FCF_FORENSICS_VAULT_KEY`), token de `FCF_VAULT_TOKEN[_FILE]`.
+    pub fn from_env() -> anyhow::Result<Self> {
+        let addr = std::env::var("FCF_VAULT_ADDR")
+            .map_err(|_| anyhow::anyhow!("FCF_VAULT_ADDR não definido"))?;
+        let transit_key = std::env::var("FCF_VAULT_TRANSIT_KEY")
+            .or_else(|_| std::env::var("FCF_FORENSICS_VAULT_KEY"))
+            .map_err(|_| anyhow::anyhow!("FCF_VAULT_TRANSIT_KEY não definido"))?;
+        let token = match std::env::var("FCF_VAULT_TOKEN") {
+            Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => {
+                let file = std::env::var("FCF_VAULT_TOKEN_FILE")
+                    .map_err(|_| anyhow::anyhow!("FCF_VAULT_TOKEN/FCF_VAULT_TOKEN_FILE não definido"))?;
+                std::fs::read_to_string(&file)?.trim().to_string()
+            }
+        };
+        Ok(Self::new(addr, transit_key, token))
+    }
+
+    fn call(&self, op: &str, plaintext_b64: &str) -> anyhow::Result<String> {
+        let url = format!("{}/v1/transit/{op}/{}", self.addr, self.transit_key);
+        // Transit: encrypt recebe `plaintext`, decrypt recebe `ciphertext`.
+        let in_field = if op == "encrypt" { "plaintext" } else { "ciphertext" };
+        let body = serde_json::json!({ in_field: plaintext_b64 }).to_string();
+        let headers = vec![
+            ("X-Vault-Token".to_string(), self.token.clone()),
+            ("Content-Type".to_string(), "application/json".into()),
+        ];
+        let (status, resp) = crate::enterprise::request_json("POST", &url, &headers, Some(body.as_bytes()))?;
+        crate::enterprise::expect_2xx(status, &format!("Vault Transit {op}"), &resp)?;
+        let v: serde_json::Value = serde_json::from_slice(&resp)
+            .map_err(|e| anyhow::anyhow!("resposta Vault Transit inválida: {e}"))?;
+        let field = if op == "encrypt" { "ciphertext" } else { "plaintext" };
+        v["data"][field]
+            .as_str()
+            .map(|s| s.to_string())
+            .ok_or_else(|| anyhow::anyhow!("Vault Transit {op}: campo data.{field} ausente"))
+    }
+}
+
+impl KeyProvider for VaultTransitKeyProvider {
+    fn wrap_dek(&self, _client_id: &str, dek: &[u8]) -> anyhow::Result<(String, String)> {
+        let ct = self.call("encrypt", &B64.encode(dek))?;
+        Ok((ct, self.key_id.clone()))
+    }
+
+    fn unwrap_dek(&self, _client_id: &str, wrapped: &str) -> anyhow::Result<Vec<u8>> {
+        if !wrapped.starts_with("vault:") {
+            anyhow::bail!("embrulho Vault esperado (vault:v1:…), recebido outro formato");
+        }
+        let pt_b64 = self.call("decrypt", wrapped)?;
+        B64.decode(pt_b64.trim())
+            .map_err(|e| anyhow::anyhow!("plaintext Vault não é base64 válido: {e}"))
+    }
+
+    fn key_id_for(&self, _client_id: &str) -> Option<String> {
+        Some(self.key_id.clone())
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "vault-transit"
+    }
+}
+
+/// AWS KMS: `Encrypt`/`Decrypt` da DEK (SigV4 manual). Credenciais só de env
+/// (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `AWS_REGION`); chave via
+/// `FCF_KMS_KEY_ID` (ARN/id/alias). Endpoint sobrescrevível `FCF_KMS_ENDPOINT`.
+pub struct AwsKmsKeyProvider {
+    region: String,
+    key_id: String,
+    access_key: String,
+    secret_key: String,
+    session_token: Option<String>,
+    endpoint: String,
+}
+
+impl AwsKmsKeyProvider {
+    pub fn new(region: String, key_id: String, access_key: String, secret_key: String, session_token: Option<String>, endpoint: Option<String>) -> Self {
+        let endpoint = endpoint.unwrap_or_else(|| format!("https://kms.{region}.amazonaws.com/"));
+        Self { region, key_id, access_key, secret_key, session_token, endpoint }
+    }
+
+    pub fn from_env() -> anyhow::Result<Self> {
+        let region = std::env::var("AWS_REGION")
+            .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+            .unwrap_or_else(|_| "us-east-1".into());
+        let key_id = std::env::var("FCF_KMS_KEY_ID")
+            .or_else(|_| std::env::var("FCF_FORENSICS_KMS_KEY"))
+            .map_err(|_| anyhow::anyhow!("FCF_KMS_KEY_ID não definido"))?;
+        let access_key = std::env::var("AWS_ACCESS_KEY_ID")
+            .map_err(|_| anyhow::anyhow!("AWS_ACCESS_KEY_ID não definido (credenciais só de env, INV-F4)"))?;
+        let secret_key = std::env::var("AWS_SECRET_ACCESS_KEY")
+            .map_err(|_| anyhow::anyhow!("AWS_SECRET_ACCESS_KEY não definido (credenciais só de env, INV-F4)"))?;
+        let session_token = std::env::var("AWS_SESSION_TOKEN").ok().filter(|v| !v.is_empty());
+        let endpoint = std::env::var("FCF_KMS_ENDPOINT").ok().filter(|v| !v.is_empty());
+        Ok(Self::new(region, key_id, access_key, secret_key, session_token, endpoint))
+    }
+
+    fn call_kms(&self, target: &str, body_json: &str) -> anyhow::Result<serde_json::Value> {
+        let headers = crate::enterprise::sigv4_headers(
+            "POST", &self.endpoint, &self.region, "kms", &self.access_key, &self.secret_key,
+            self.session_token.as_deref(), body_json.as_bytes(),
+            &[
+                ("Content-Type".to_string(), "application/x-amz-json-1.1".into()),
+                ("X-Amz-Target".to_string(), format!("TrentService.{target}")),
+            ],
+        )?;
+        let (status, resp) = crate::enterprise::request_json("POST", &self.endpoint, &headers, Some(body_json.as_bytes()))?;
+        crate::enterprise::expect_2xx(status, &format!("AWS KMS {target}"), &resp)?;
+        serde_json::from_slice(&resp).map_err(|e| anyhow::anyhow!("resposta KMS inválida: {e}"))
+    }
+}
+
+impl KeyProvider for AwsKmsKeyProvider {
+    fn wrap_dek(&self, client_id: &str, dek: &[u8]) -> anyhow::Result<(String, String)> {
+        // KMS `Encrypt` da DEK gerada pela app (envelope, como os outros
+        // provedores): o CiphertextBlob é o embrulho persistido (sem KEK
+        // local) e o `Decrypt` posterior devolve exatamente esta DEK.
+        // `GenerateDataKey` geraria uma DEK nova no KMS e descartaria o
+        // plaintext — a app cifraria com uma DEK e o KMS embrulharia outra,
+        // quebrando o round-trip. O EncryptionContext amarra o embrulho ao
+        // tenant (KMS exige-o de volta no Decrypt).
+        let body = serde_json::json!({
+            "KeyId": self.key_id,
+            "Plaintext": B64.encode(dek),
+            "EncryptionContext": { "fcf-client": client_id },
+        }).to_string();
+        let v = self.call_kms("Encrypt", &body)?;
+        let blob = v["CiphertextBlob"].as_str()
+            .ok_or_else(|| anyhow::anyhow!("KMS Encrypt: CiphertextBlob ausente"))?;
+        Ok((blob.to_string(), format!("kms:{}", self.key_id)))
+    }
+
+    fn unwrap_dek(&self, client_id: &str, wrapped: &str) -> anyhow::Result<Vec<u8>> {
+        let body = serde_json::json!({
+            "CiphertextBlob": wrapped,
+            "EncryptionContext": { "fcf-client": client_id },
+        }).to_string();
+        let v = self.call_kms("Decrypt", &body)?;
+        let pt = v["Plaintext"].as_str()
+            .ok_or_else(|| anyhow::anyhow!("KMS Decrypt: Plaintext ausente"))?;
+        B64.decode(pt).map_err(|e| anyhow::anyhow!("Plaintext KMS não é base64: {e}"))
+    }
+
+    fn key_id_for(&self, _client_id: &str) -> Option<String> {
+        Some(format!("kms:{}", self.key_id))
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "aws-kms"
+    }
+}
+
+/// Seleciona o provedor por `FCF_FORENSICS_KMS_PROVIDER`
+/// (`env` defeito dev | `vault-transit` | `aws-kms`). Desconhecido ⇒ fail-closed.
+pub fn key_provider_from_env() -> anyhow::Result<Box<dyn KeyProvider>> {
+    match std::env::var("FCF_FORENSICS_KMS_PROVIDER").unwrap_or_else(|_| "env".into()).trim().to_lowercase().as_str() {
+        "env" | "" => Ok(Box::new(EnvKeyProvider::from_env())),
+        "vault" | "vault-transit" | "vault_transit" => Ok(Box::new(VaultTransitKeyProvider::from_env()?)),
+        "aws-kms" | "kms" | "aws_kms" => Ok(Box::new(AwsKmsKeyProvider::from_env()?)),
+        other => anyhow::bail!("FCF_FORENSICS_KMS_PROVIDER desconhecido: '{other}' (usar env|vault-transit|aws-kms)"),
+    }
+}
+
 /// Cifra `plaintext` com envelope encryption para o tenant `client_id`.
 /// `aad` vincula o ciphertext ao item (evidence_id/decision_id/tenant) —
 /// adulterar o AAD ou o ciphertext falha a descifra (AEAD).
 pub fn seal_blob(
-    provider: &KeyProvider,
+    provider: &dyn KeyProvider,
     client_id: &str,
     plaintext: &[u8],
     aad: &[u8],
 ) -> anyhow::Result<SealedBlob> {
-    let (key_id, kek) = provider
-        .kek_for(client_id)
+    let _ = provider
+        .key_id_for(client_id)
         .ok_or_else(|| anyhow::anyhow!("sem chave BYOK para o tenant '{client_id}' (fail-closed)"))?;
 
-    // DEK aleatória por artefacto (envelope).
+    // DEK aleatória por artefacto (envelope). Com Vault/KMS externos a KEK
+    // nunca entra na app: só o embrulho opaco volta (INV-F4).
     let dek = random_bytes(32);
-    let dek_key = Key::from_slice(&dek);
-    let cipher = ChaCha20Poly1305::new(dek_key);
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&dek));
     let nonce = random_bytes(NONCE_LEN);
     let ciphertext = cipher
         .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad })
         .map_err(|e| anyhow::anyhow!("cifra do artefacto falhou: {e}"))?;
 
-    // Wrap da DEK com a KEK do cliente (nonce determinístico derivado: o wrap
-    // nonce é prefixado ao embrulho para descifra posterior).
-    let wrap_nonce = random_bytes(NONCE_LEN);
-    let wrap_cipher = ChaCha20Poly1305::new(Key::from_slice(&kek));
-    let wrapped = wrap_cipher
-        .encrypt(
-            Nonce::from_slice(&wrap_nonce),
-            Payload { msg: &dek, aad: b"fcf-forensics:dek-wrap" },
-        )
-        .map_err(|e| anyhow::anyhow!("wrap da DEK falhou: {e}"))?;
-    let mut wrapped_dek = wrap_nonce;
-    wrapped_dek.extend_from_slice(&wrapped);
-
+    let (wrapped_dek_hex, key_id) = provider.wrap_dek(client_id, &dek)?;
     Ok(SealedBlob {
         ciphertext,
         nonce_b64: B64.encode(&nonce),
-        wrapped_dek_hex: hex::encode(wrapped_dek),
+        wrapped_dek_hex,
         key_id,
     })
 }
 
 /// Descifra um blob selado (uso pericial autorizado — regista acesso).
 pub fn open_blob(
-    provider: &KeyProvider,
+    provider: &dyn KeyProvider,
     client_id: &str,
     nonce_b64: &str,
     wrapped_dek_hex: &str,
     ciphertext: &[u8],
     aad: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
-    let (_key_id, kek) = provider
-        .kek_for(client_id)
-        .ok_or_else(|| anyhow::anyhow!("sem chave BYOK para o tenant '{client_id}'"))?;
-    let wrapped = hex::decode(wrapped_dek_hex)?;
-    if wrapped.len() < NONCE_LEN + 16 {
-        anyhow::bail!("DEK embrulhada corrompida");
+    if provider.key_id_for(client_id).is_none() {
+        anyhow::bail!("sem chave BYOK para o tenant '{client_id}'");
     }
-    let (wrap_nonce, wrap_ct) = wrapped.split_at(NONCE_LEN);
-    let wrap_cipher = ChaCha20Poly1305::new(Key::from_slice(&kek));
-    let dek = wrap_cipher
-        .decrypt(
-            Nonce::from_slice(wrap_nonce),
-            Payload { msg: wrap_ct, aad: b"fcf-forensics:dek-wrap" },
-        )
-        .map_err(|e| anyhow::anyhow!("unwrap da DEK falhou (chave/AAD errado?): {e}"))?;
+    let dek = provider.unwrap_dek(client_id, wrapped_dek_hex)?;
     let nonce = B64.decode(nonce_b64)?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&dek));
     cipher

@@ -5,6 +5,7 @@
   "type": "object",
   "properties": {
     "version": { "type": "string", "const": "1" },
+    "edition": { "type": "string", "enum": ["standard_b2b", "enterprise_defense", "authorized_gov"], "default": "standard_b2b", "description": "Edição do produto: standard_b2b (padrão B2B, sem hack_back), enterprise_defense (defesa empresarial completa), authorized_gov (autorizado governo)" },
     "monitoring": {
       "type": "object",
       "properties": {

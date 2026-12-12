@@ -1,0 +1,47 @@
+# Caddy TLS 1.3 reverse proxy para FCF (Prompt 11)
+# Certificados: ACME (Let's Encrypt) por defeito; em ambientes internos
+# substituir por `tls internal` ou montar certs em /etc/caddy/certs/.
+{
+	admin off
+}
+
+# Dashboard (nginx estático com headers de segurança)
+{$FCF_DASHBOARD_HOST:dashboard.fcf.local} {
+	tls {$CADDY_ACME_EMAIL:ops@fcf.local}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+	reverse_proxy dashboard:8080
+}
+
+# API (Control Plane Go) — SSE incluído (stream de incidentes)
+{$FCF_API_HOST:api.fcf.local} {
+	tls {$CADDY_ACME_EMAIL:ops@fcf.local}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+	log {
+		output stdout
+		format json
+	}
+	reverse_proxy api:8086 {
+		header_up X-Forwarded-For {http.vars.remote_ip}
+		header_up X-Forwarded-Proto {scheme}
+		flush_interval -1
+	}
+}
+
+# Redirect HTTP -> HTTPS
+http://{$FCF_DASHBOARD_HOST:dashboard.fcf.local}, http://{$FCF_API_HOST:api.fcf.local} {
+	redir https://{host}{uri} permanent
+}

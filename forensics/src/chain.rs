@@ -200,6 +200,20 @@ pub fn verify_chain(records: &[ChainRecord]) -> ChainVerdict {
                 head_hash: prev,
             };
         }
+        // Prompt 9: token RFC 3161 presente tem de verificar offline (imprint
+        // = SHA-256(entry_hash)) — 1 byte adulterado no token quebra aqui.
+        if !rec.rfc3161_token.trim().is_empty() {
+            if let Err(e) = crate::tsa::verify_token(&rec.rfc3161_token, &rec.entry_hash) {
+                return ChainVerdict {
+                    client_id: rec.client_id.clone(),
+                    valid: false,
+                    checked,
+                    tampered_seq: Some(rec.seq),
+                    detail: format!("adulteração no seq {}: token RFC 3161 inválido: {e}", rec.seq),
+                    head_hash: prev,
+                };
+            }
+        }
         prev = rec.entry_hash.clone();
     }
     ChainVerdict {

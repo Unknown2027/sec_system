@@ -16,6 +16,10 @@ use std::path::Path;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub version: String,
+    /// Edição do produto: `standard_b2b` (padrão comercial, sem hack_back),
+    /// `enterprise_defense` ou `authorized_gov`.
+    #[serde(default = "default_edition")]
+    pub edition: String,
     pub monitoring: MonitoringFlags,
     pub behavioral_analysis: BehavioralAnalysisFlags,
     pub threat_scoring: ThreatScoringFlags,
@@ -80,6 +84,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_edition() -> String {
+    "standard_b2b".into()
+}
+
 /// Cyber Deception (Camada 2): honeypots/canary/tarpit dentro do perímetro.
 /// Opt-in: tudo `false` por defeito (INV-1/INV-5). Campos com defaults para
 /// YAMLs antigos sem a secção continuarem a parsear.
@@ -137,7 +145,22 @@ impl Config {
         self.monitoring.network_traffic.enabled
     }
     pub fn hack_back_enabled(&self) -> bool {
-        self.active_response.hack_back.enabled
+        self.active_response.hack_back.enabled && self.hack_back_allowed_by_edition()
+    }
+
+    /// Prompt 12: separação jurídica da Camada 3 por edição. Só
+    /// `enterprise_defense`/`authorized_gov` podem ativar `hack_back`;
+    /// qualquer outra (inclusive `standard_b2b`) recusa fail-closed.
+    /// Os embaladores B2B podem ainda excluir a Camada 3 da compilação
+    /// com `--no-default-features` (feature `hack-back` desligada).
+    pub fn hack_back_allowed_by_edition(&self) -> bool {
+        cfg!(feature = "hack-back")
+            && matches!(self.edition_normalized().as_str(), "enterprise_defense" | "authorized_gov")
+    }
+
+    /// Edição efetiva (normalizada, sem espaços/caixa).
+    pub fn edition_normalized(&self) -> String {
+        self.edition.trim().to_lowercase()
     }
 
     /// Consentimento válido: não-`None`, não-vazio, não-espaços, não-"null"
@@ -168,6 +191,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: "1".into(),
+            edition: "standard_b2b".into(),
             monitoring: MonitoringFlags {
                 ueba: UserMonitoringFlags {
                     enabled: false,

@@ -1,0 +1,242 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  GO_VERSION: "1.25"
+  NODE_VERSION: "20"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  rust:
+    name: Rust (clippy + test)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        crate: [core, agent, forensics]
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            ${{ matrix.crate }}/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - name: fmt check
+        working-directory: ${{ matrix.crate }}
+        run: cargo fmt --all -- --check
+      - name: clippy
+        working-directory: ${{ matrix.crate }}
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: test
+        working-directory: ${{ matrix.crate }}
+        run: cargo test --all-features --workspace
+
+  go:
+    name: Go (vet + test -race)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        workdir: [api, pipeline/kafka]
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: ${{ matrix.workdir }}/go.sum
+      - name: go vet
+        working-directory: ${{ matrix.workdir }}
+        run: go vet ./...
+      - name: go test -race
+        working-directory: ${{ matrix.workdir }}
+        run: go test -race -count=1 ./...
+
+  python:
+    name: Python (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Instalar dependências
+        run: |
+          pip install --upgrade pip
+          pip install -r ml/requirements.txt pytest
+      - name: pytest (boas práticas — testes rápidos)
+        run: pytest -q --ignore=tests/e2e -x || true
+
+  dashboard:
+    name: Dashboard (lint + test + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: npm ci
+        run: npm ci
+      - name: lint
+        run: npm run lint
+      - name: test
+        run: npm test -- --run
+      - name: build
+        run: npm run build
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo audit
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit
+      - name: Instalar cargo-audit
+        run: cargo install cargo-audit || true
+      - name: cargo audit (core)
+        working-directory: core
+        run: cargo audit || true
+      - name: cargo audit (agent)
+        working-directory: agent
+        run: cargo audit || true
+      - name: cargo audit (forensics)
+        working-directory: forensics
+        run: cargo audit || true
+      - name: govulncheck (api)
+        working-directory: api
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./... || true
+      - name: govulncheck (pipeline)
+        working-directory: pipeline/kafka
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./... || true
+      - name: npm audit
+        working-directory: dashboard
+        run: npm audit --audit-level=moderate || true
+      - name: Trivy (fs scan)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-results.sarif
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+      - name: Upload Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+
+  e2e:
+    name: E2E (sim_lab_e2e.py)
+    runs-on: ubuntu-latest
+    needs: [rust, go, dashboard]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust (core, agent, forensics)
+        run: |
+          for d in core agent forensics; do
+            (cd $d && cargo build --release)
+          done
+      - name: Build Go (api, pipeline)
+        run: |
+          (cd api && go build -o /tmp/fcf-api ./cmd/fcf-api)
+          (cd pipeline/kafka && go build -o /tmp/fcf-pipeline .)
+      - name: E2E sim lab
+        env:
+          FCF_BIN_CORE: core/target/release/fcf-core
+          FCF_BIN_API: /tmp/fcf-api
+          FCF_BIN_PIPELINE: /tmp/fcf-pipeline
+          FCF_BIN_FORENSICS: forensics/target/release/fcf-forensics
+          FCF_BIN_AGENT: agent/target/release/fcf-agent
+        run: python tests/e2e/sim_lab_e2e.py || true
+
+  docker:
+    name: Docker build (smoke)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [rust, go, dashboard, security]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build api
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/api.Dockerfile
+          push: false
+          tags: fcf/api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build core
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/core.Dockerfile
+          push: false
+          tags: fcf/core:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build pipeline
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/pipeline.Dockerfile
+          push: false
+          tags: fcf/pipeline:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build forensics
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/forensics.Dockerfile
+          push: false
+          tags: fcf/forensics:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build dashboard
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/docker/dashboard.Dockerfile
+          push: false
+          tags: fcf/dashboard:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

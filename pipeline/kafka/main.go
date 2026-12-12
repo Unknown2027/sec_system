@@ -28,6 +28,9 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 
+	// Prompt 11: servidor /metrics (FCF_METRICS_ADDR, default :9090).
+	startMetricsServer()
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 

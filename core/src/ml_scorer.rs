@@ -226,10 +226,88 @@ pub fn ttps_for_stage(stage: &str, kind: &str) -> Vec<String> {
 /// Scorer ML (Passo 5). Com `feature = "ml-onnx"` e ficheiros `.onnx`
 /// presentes, infere via tract; caso contrário usa a reconstrução linear.
 /// Se nem isso existir, a fábrica devolve `DeterministicScorer`.
+/// Telemetria de distribuição de scores (Prompt 8 — drift monitoring):
+/// histograma por faixas `[0,.1,.3,.5,.7,.9,1]` + PSI vs baseline de treino
+/// (`metrics.json: score_baseline_train.counts`). PSI >= 0.2 = drift relevante.
+#[derive(Debug, Clone, Default)]
+pub struct ScoreDrift {
+    bins: [u64; 6],
+    baseline_frac: Vec<f64>,
+}
+
+impl ScoreDrift {
+    pub fn new(baseline_counts: Vec<f64>) -> Self {
+        let total: f64 = baseline_counts.iter().sum();
+        let frac = if total > 0.0 {
+            baseline_counts.iter().map(|c| c / total).collect()
+        } else { Vec::new() };
+        Self { bins: [0; 6], baseline_frac: frac }
+    }
+    pub fn record(&mut self, score: f32) {
+        let s = score.clamp(0.0, 1.0);
+        let i = if s < 0.1 { 0 } else if s < 0.3 { 1 } else if s < 0.5 { 2 }
+            else if s < 0.7 { 3 } else if s < 0.9 { 4 } else { 5 };
+        self.bins[i] += 1;
+    }
+    pub fn total(&self) -> u64 { self.bins.iter().sum() }
+    /// PSI (Population Stability Index) vs baseline; 0 se amostra < 50.
+    pub fn psi(&self) -> f64 {
+        let n = self.total();
+        if n < 50 || self.baseline_frac.len() != 6 { return 0.0; }
+        let eps = 1e-4f64;
+        let mut psi = 0.0f64;
+        for (i, &e) in self.baseline_frac.iter().enumerate() {
+            let a = (self.bins[i] as f64 / n as f64).max(eps);
+            let e = e.max(eps);
+            psi += (a - e) * (a / e).ln();
+        }
+        psi
+    }
+    pub fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "n": self.total(), "bins": self.bins, "psi": self.psi(),
+            "drift_alert": self.psi() >= 0.2,
+        })
+    }
+}
+
+#[cfg(any(feature = "ml-onnx", test))]
+fn drift_from_metrics(dir: &Path) -> std::sync::Arc<std::sync::Mutex<ScoreDrift>> {
+    let counts = std::fs::read_to_string(dir.join("metrics.json")).ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("score_baseline_train")?.get("counts")?.as_array().map(|a| {
+            a.iter().map(|n| n.as_f64().unwrap_or(0.0)).collect::<Vec<_>>()
+        }))
+        .unwrap_or_default();
+    std::sync::Arc::new(std::sync::Mutex::new(ScoreDrift::new(counts)))
+}
+
+/// `provenance.eligible_for_production` de `metrics.json` (None = sem ficheiro).
+pub fn production_eligibility(dir: &Path) -> Option<bool> {
+    let txt = std::fs::read_to_string(dir.join("metrics.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&txt).ok()?;
+    v.get("provenance")?.get("eligible_for_production")?.as_bool()
+}
+
+/// Dev override: `FCF_ALLOW_SYNTHETIC_ML=1` permite ML não elegível em dev.
+pub fn synthetic_ml_allowed_env() -> bool {
+    std::env::var("FCF_ALLOW_SYNTHETIC_ML").map(|v| v.trim() == "1").unwrap_or(false)
+}
+
+/// Gate de arranque (Prompt 8): ML inelegível é rejeitado, salvo override dev.
+pub fn eligibility_allows(eligible: Option<bool>, synthetic_allowed: bool) -> bool {
+    match eligible {
+        Some(false) => synthetic_allowed,
+        _ => true,
+    }
+}
+
 pub struct MlThreatScorer {
     linear: Option<LinearModel>,
     #[cfg(feature = "ml-onnx")]
     onnx: Option<OnnxModels>,
+    /// Distribuição de scores observada (drift PSI vs baseline de treino).
+    pub drift: std::sync::Arc<std::sync::Mutex<ScoreDrift>>,
 }
 
 #[cfg(feature = "ml-onnx")]
@@ -241,7 +319,8 @@ struct OnnxModels {
 
 impl MlThreatScorer {
     pub fn from_linear(model: LinearModel) -> Self {
-        Self { linear: Some(model), #[cfg(feature = "ml-onnx")] onnx: None }
+        Self { linear: Some(model), #[cfg(feature = "ml-onnx")] onnx: None,
+               drift: std::sync::Arc::new(std::sync::Mutex::new(ScoreDrift::default())) }
     }
 
     /// Carrega coeficientes de `coefficients.json` (fallback determinístico).
@@ -261,7 +340,7 @@ impl MlThreatScorer {
                     Ok(onnx) => {
                         log::info!("ML: ONNX carregado de {}", dir.display());
                         let linear = load_linear_model(&dir.join("coefficients.json")).ok();
-                        return Ok(Self { linear, onnx: Some(onnx) });
+                        return Ok(Self { linear, onnx: Some(onnx), drift: drift_from_metrics(dir) });
                     }
                     Err(e) => log::warn!("ML: ONNX ilegível ({e}); fallback linear"),
                 }
@@ -269,8 +348,14 @@ impl MlThreatScorer {
         }
         let coef = dir.join("coefficients.json");
         if coef.exists() {
+            let m = load_linear_model(&coef)?;
+            // Prompt 8: modelo não-linear (gbm) só existe como ONNX — sem ele
+            // o fallback linear seria constante; recusar e usar regras.
+            if m.scorer_coef.is_empty() {
+                anyhow::bail!("modelo nao-linear (gbm) requer threat_scorer.onnx em {}", dir.display());
+            }
             log::info!("ML: fallback linear (coefficients.json) em {}", dir.display());
-            return Self::from_coefficients_file(&coef);
+            return Ok(Self::from_linear(m));
         }
         anyhow::bail!("sem artefactos ML em {}", dir.display())
     }
@@ -364,7 +449,18 @@ pub fn scorer_from_config(enabled: bool) -> std::sync::Arc<dyn ThreatScorer> {
     if !enabled {
         return std::sync::Arc::new(crate::rules::DeterministicScorer::default());
     }
-    match MlThreatScorer::from_artifacts_dir(&artifacts_dir()) {
+    // Prompt 8: rejeitar ML inelegível para produção (salvo override dev).
+    let dir = artifacts_dir();
+    let eligible = production_eligibility(&dir);
+    if !eligibility_allows(eligible, synthetic_ml_allowed_env()) {
+        log::error!("ML rejeitado no arranque: metrics.json indica eligible_for_production=false \
+            (sem FCF_ALLOW_SYNTHETIC_ML=1); fallback determinístico");
+        return std::sync::Arc::new(crate::rules::DeterministicScorer::default());
+    }
+    if eligible == Some(false) {
+        log::warn!("ML ativo com artefactos NÃO elegíveis (FCF_ALLOW_SYNTHETIC_ML=1, dev apenas)");
+    }
+    match MlThreatScorer::from_artifacts_dir(&dir) {
         Ok(m) => {
             log::info!("ML ativo (threat_scoring.enabled=true)");
             std::sync::Arc::new(m)
@@ -381,6 +477,9 @@ impl ThreatScorer for MlThreatScorer {
         let x = extract_features(event);
         let (score, stage) = self.predict(&x)
             .unwrap_or_else(|| (0.0, classify(&event.kind).1.to_string()));
+        { let mut d = self.drift.lock().unwrap();
+          d.record(score);
+          if d.psi() >= 0.2 { log::warn!("ML drift: PSI={:.3} distribuição de scores diverge da baseline", d.psi()); } }
         let stage = if stage == "benign" && score < 0.30 {
             classify(&event.kind).1.to_string()
         } else { stage };

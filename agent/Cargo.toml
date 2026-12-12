@@ -22,3 +22,15 @@ env_logger = "=0.11.0"
 env_filter = "=0.1.4"
 getrandom = "=0.2.17"
 parking_lot = "0.12"
+# Prompt 5: JSON do artefacto forense + SHA-256 de binários em quarentena.
+serde_json = "1"
+sha2 = "0.10"
+# Prompt 5 closeout: upload forense HTTPS sem cliente HTTP pesado.
+# Atrás da feature `tls` para não obrigar OpenSSL a quem só usa HTTP/leitura de spool.
+base64 = "0.22"
+native-tls = { version = "0.2", optional = true }
+notify = "9.0.0"
+
+[features]
+default = ["tls"]
+tls = ["dep:native-tls"]

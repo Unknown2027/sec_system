@@ -10,8 +10,12 @@ pub mod attribution;
 pub mod bundle;
 pub mod chain;
 pub mod crypto;
+pub mod http_ingest; // Prompt 5: servidor HTTP de ingestão (agente → /forensics)
+pub mod enterprise; // Prompt 9: clientes HTTP partilhados (Vault/KMS/TSA/S3)
+pub mod obs; // Prompt 11: métricas Prometheus + tracing OTLP
 pub mod ingest;
 pub mod model;
 pub mod opsec;
 pub mod store;
 pub mod timeync;
+pub mod tsa; // Prompt 9: cliente RFC 3161 (TSA via FCF_TSA_URL)

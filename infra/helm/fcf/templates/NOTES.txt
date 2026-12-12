@@ -1,0 +1,8 @@
+1. Obtenha a URL da aplicação executando estes comandos:
+
+   export SERVICE_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} fcf-reverse-proxy -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+   echo "https://dashboard.$SERVICE_IP.nip.io"
+   echo "https://api.$SERVICE_IP.nip.io"
+
+2. Métricas Prometheus expostas em /metrics (porta 9090/9091) em cada serviço.
+3. Tracing OTLP via otel-collector (endpoint: {{ .Values.observability.otelEndpoint }}).

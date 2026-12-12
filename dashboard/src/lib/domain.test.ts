@@ -11,6 +11,11 @@ const approvalOf = (approvers: string[]): Approval => ({
   client_id: 'tenant-a',
   action_type: 'fingerprint_attacker_infra',
   target: '203.0.113.44',
+  // Por defeito: approved com requester=approvers[0], confirmer=approvers[1].
+  status: 'approved',
+  requester_subject: approvers[0] ?? '',
+  confirmer_subject: approvers[1],
+  confirmer_role: approvers[1] ? 'legal_approver' : undefined,
   approvers,
   approver_roles: approvers.map(() => 'legal_approver'),
   created_at_ms: 1,
@@ -94,6 +99,16 @@ describe('contra-ofensiva / 4 olhos / token', () => {
     expect(fourEyesReady(approvalOf(['a@org']))).toBe(false)
     expect(fourEyesReady(approvalOf(['a@org', 'a@org']))).toBe(false)
     expect(fourEyesReady(approvalOf(['a@org', 'b@org']))).toBe(true)
+  })
+
+  it('fourEyesReady rejeita pending e auto-confirmação (requester==confirmer)', () => {
+    const pending = { ...approvalOf(['a@org', 'b@org']), status: 'pending' as const }
+    expect(fourEyesReady(pending)).toBe(false)
+    const selfConfirmed = {
+      ...approvalOf(['a@org', 'b@org']),
+      confirmer_subject: 'a@org',
+    }
+    expect(fourEyesReady(selfConfirmed)).toBe(false)
   })
 
   it('tokenExpired deteta expiração e aceita null', () => {

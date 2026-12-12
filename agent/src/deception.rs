@@ -4,14 +4,22 @@
 //! ficheiro (baseline) e só emite `canary_hit` CRITICAL ao primeiro toque
 //! (criação após ausência, ou alteração de mtime/tamanho), sempre com o
 //! `canary_id` exato no campo proto (não apenas em `attributes`).
-//! Tarpit: só dispara com ligação ESTABLISHED para a porta armadilhada
-//! (peer remoto completo) — listener local nunca dispara.
+//! Tarpit (Prompt 5): listener TCP real assíncrono em Tokio por porta —
+//! aceita, segura o peer com bytes lentos (sem responder a payload) e emite
+//! `canary_hit` à primeira ligação de cada peer, com limite rígido de
+//! conexões simultâneas (anti-DoS). A deteção passiva via `/proc/net/tcp`
+//! (`established_peers`) mantém-se como rede de segurança.
 
 use fcf_core::NormalizedEvent;
 use fcf_core::Severity;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 pub fn now_utc_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -136,6 +144,188 @@ impl DeceptionSensor {
         self.seen_tarpit.clear();
     }
 }
+
+// ---------------------------------------------------------------------------
+// Prompt 5: listener tarpit real (Tokio) — anti-DoS + canary_hit por peer
+// ---------------------------------------------------------------------------
+
+/// Limite rígido de conexões tarpit simultâneas (anti-DoS): acima disto,
+/// novas ligações são fechadas de imediato em vez de segura-las.
+pub const MAX_TARPIT_CONNECTIONS: usize = 64;
+
+/// Configuração do listener tarpit.
+#[derive(Clone, Debug)]
+pub struct TarpitConfig {
+    /// IP de bind (default `0.0.0.0` — a porta é a isca; restringir via rede).
+    pub bind_addr: String,
+    pub max_connections: usize,
+    /// Intervalo entre "drips" de bytes lentos.
+    pub drip_interval_ms: u64,
+    /// Bytes por drip (banner lento tipo SSH tarpit clássico).
+    pub drip_bytes: usize,
+    /// Tempo máximo a segurar uma ligação.
+    pub hold_secs: u64,
+    /// Janela de cooldown de `canary_hit` por peer (segundos).
+    pub hit_cooldown_secs: u64,
+}
+
+impl Default for TarpitConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: "0.0.0.0".into(),
+            max_connections: MAX_TARPIT_CONNECTIONS,
+            drip_interval_ms: 3_000,
+            drip_bytes: 8,
+            hold_secs: 120,
+            hit_cooldown_secs: 60,
+        }
+    }
+}
+
+/// Handle de controlo do listener (parar via `shutdown`).
+pub struct TarpitHandle {
+    shutdown: Option<Arc<tokio::sync::Notify>>,
+    pub task: Option<tokio::task::JoinHandle<()>>,
+    pub event_rx: Option<mpsc::Receiver<NormalizedEvent>>,
+}
+
+impl TarpitHandle {
+    /// Pede o fecho gracioso de todas as portas tarpit geridas por este handle.
+    pub async fn shutdown(&mut self) {
+        if let Some(n) = self.shutdown.take() {
+            n.notify_waiters();
+        }
+        if let Some(t) = self.task.take() {
+            let _ = t.await;
+        }
+    }
+}
+
+/// Constrói o `canary_hit` de um peer tarpit (mesma forma do sensor passivo).
+pub fn tarpit_hit_event(
+    client_id: &str,
+    agent_id: &str,
+    peer_ip: &str,
+    peer_port: u32,
+    tarpit_port: u32,
+) -> NormalizedEvent {
+    let mut attrs = HashMap::new();
+    attrs.insert("tarpit_port".into(), tarpit_port.to_string());
+    NormalizedEvent {
+        event_id: Uuid::new_v4().to_string(),
+        client_id: client_id.into(),
+        kind: "canary_hit".into(),
+        source: format!("agent:deception:{agent_id}"),
+        severity: Severity::Critical as i32,
+        attributes: attrs,
+        payload: format!("Tarpit port {tarpit_port} connected from {peer_ip}:{peer_port}"),
+        canary_id: format!("tarpit-{tarpit_port}"),
+        src_ip: peer_ip.into(),
+        src_port: peer_port,
+        dst_port: tarpit_port,
+        protocol: "tcp".into(),
+        timestamp_utc_ms: now_utc_ms(),
+        ..Default::default()
+    }
+}
+
+/// Listener tarpit assíncrono: uma task Tokio por porta, contador global de
+/// conexões simultâneas (anti-DoS), drip lento de bytes e `canary_hit` por
+/// peer (dedupe + cooldown). Devolve handle com o canal de eventos.
+pub async fn spawn_tarpit_listeners(
+    ports: &[u16],
+    client_id: &str,
+    agent_id: &str,
+    cfg: TarpitConfig,
+) -> anyhow::Result<TarpitHandle> {
+    let (event_tx, event_rx) = mpsc::channel::<NormalizedEvent>(256);
+    let shutdown = Arc::new(tokio::sync::Notify::new());
+    let client_id = client_id.to_string();
+    let agent_id = agent_id.to_string();
+    let limiter = Arc::new(AtomicUsize::new(0));
+    let seen: Arc<parking_lot::Mutex<HashMap<(String, u32, u32), i64>>> =
+        Arc::new(parking_lot::Mutex::new(HashMap::new()));
+
+    let mut join_handles = Vec::new();
+    for &port in ports {
+        let bind = format!("{}:{}", cfg.bind_addr, port);
+        let listener = TcpListener::bind(&bind).await
+            .map_err(|e| anyhow::anyhow!("tarpit: bind {bind} falhou: {e}"))?;
+        let etx = event_tx.clone();
+        let cid = client_id.clone();
+        let aid = agent_id.clone();
+        let lim = Arc::clone(&limiter);
+        let seen2 = Arc::clone(&seen);
+        let cfg2 = cfg.clone();
+        let shutdown2 = Arc::clone(&shutdown);
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown2.notified() => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, peer)) = accepted else { continue };
+                        // Anti-DoS: acima do limite, fecha sem segurar.
+                        let cur = lim.fetch_add(1, Ordering::SeqCst);
+                        if cur >= cfg2.max_connections {
+                            lim.fetch_sub(1, Ordering::SeqCst);
+                            continue; // stream drop = FIN imediato
+                        }
+                        let peer_ip = peer.ip().to_string();
+                        let peer_port = peer.port() as u32;
+                        let etx2 = etx.clone();
+                        let cid2 = cid.clone();
+                        let aid2 = aid.clone();
+                        let lim2 = Arc::clone(&lim);
+                        let seen3 = Arc::clone(&seen2);
+                        let cfg3 = cfg2.clone();
+                        tokio::spawn(async move {
+                            // canary_hit à primeira ligação do peer (cooldown).
+                            let key = (peer_ip.clone(), peer_port, port as u32);
+                            let now = now_utc_ms();
+                            let should_emit = {
+                                let mut g = seen3.lock();
+                                match g.get(&key) {
+                                    Some(&last) if now - last < (cfg3.hit_cooldown_secs as i64) * 1000 => false,
+                                    _ => { g.insert(key, now); true }
+                                }
+                            };
+                            if should_emit {
+                                let _ = etx2.send(tarpit_hit_event(&cid2, &aid2, &peer_ip, peer_port, port as u32)).await;
+                            }
+                            // Drip lento: segura o scanner/atacante sem
+                            // responder a payload (nunca lê do peer).
+                            let deadline = tokio::time::Instant::now() + Duration::from_secs(cfg3.hold_secs.max(1));
+                            let chunk = vec![b'\r'; cfg3.drip_bytes.max(1)];
+                            loop {
+                                if tokio::time::Instant::now() >= deadline { break; }
+                                if stream.write_all(&chunk).await.is_err() { break; }
+                                let _ = stream.flush().await;
+                                tokio::time::sleep(Duration::from_millis(cfg3.drip_interval_ms.max(50))).await;
+                            }
+                            lim2.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                }
+            }
+        });
+        join_handles.push(handle);
+    }
+    drop(event_tx);
+
+    let task = tokio::spawn(async move {
+        for h in join_handles {
+            let _ = h.await;
+        }
+    });
+
+    Ok(TarpitHandle {
+        shutdown: Some(shutdown),
+        task: Some(task),
+        event_rx: Some(event_rx),
+    })
+}
+
 
 /// Ligações TCP ESTABLISHED em `/proc/net/{tcp,tcp6}` cujo `dst_port` ∈ `ports`.
 /// Devolve (remote_ip, remote_port, local_port) — tupla anti-CGNAT do peer.

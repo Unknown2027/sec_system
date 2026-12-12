@@ -29,6 +29,7 @@ fn request(action: ActuatorAction, decision_id: &str, sig: &str, event_id: &str)
         client_id: "sim-lab-01".into(),
         event_id: event_id.to_string(),
         decision_signature: sig.to_string(),
+        ..Default::default()
     }
 }
 

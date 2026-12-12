@@ -107,6 +107,9 @@ fn test_ml_scorer_end_to_end_rationale_in_audit_log() {
         return;
     }
     // Monta o serviço com o scorer ML (factory opt-in enabled=true).
+    // Prompt 8: artefactos sintéticos são rejeitados por defeito; testes
+    // usam o override dev explícito.
+    std::env::set_var("FCF_ALLOW_SYNTHETIC_ML", "1");
     let scorer = scorer_from_config(true);
     let decisions = Arc::new(DecisionStore::default());
     let service = CoreDecisionServiceImpl::with_scorer(
@@ -167,6 +170,7 @@ fn test_scorer_from_config_enabled_without_artifacts_falls_back() {
     // determinístico sem panic (ambientes mínimos). Não forçamos env aqui
     // para não interferir com outros testes; basta garantir que enabled=true
     // ou devolve ML funcional ou determinístico — nunca falha.
+    std::env::set_var("FCF_ALLOW_SYNTHETIC_ML", "1");
     let scorer = scorer_from_config(true);
     let e = ev("anomaly", Severity::Critical as i32, "test");
     let a = scorer.assess(&e);

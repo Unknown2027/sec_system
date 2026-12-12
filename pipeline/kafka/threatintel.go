@@ -8,21 +8,22 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 	"sync"
 )
 
 // TIContext é o contexto de reputação devolvido para um indicador.
 type TIContext struct {
-	Indicator    string `json:"indicator"`
-	Source       string `json:"source"`
-	Reputation   string `json:"reputation,omitempty"`
-	ASN          string `json:"asn,omitempty"`
-	BGPPrefix    string `json:"bgp_prefix,omitempty"`
-	Geo          string `json:"geo,omitempty"`
-	AbuseContact string `json:"abuse_contact,omitempty"`
-	FirstSeen    string `json:"first_seen,omitempty"`
+	Indicator    string   `json:"indicator"`
+	Source       string   `json:"source"`
+	Reputation   string   `json:"reputation,omitempty"` // malicious|suspicious|benign|unknown
+	Score        float64  `json:"score,omitempty"`      // 0..1 normalizado (Prompt 7)
+	Tags         []string `json:"tags,omitempty"`       // tags do provedor/feed
+	ASN          string   `json:"asn,omitempty"`
+	BGPPrefix    string   `json:"bgp_prefix,omitempty"`
+	Geo          string   `json:"geo,omitempty"`
+	AbuseContact string   `json:"abuse_contact,omitempty"`
+	FirstSeen    string   `json:"first_seen,omitempty"`
 }
 
 // TILookup consulta uma fonte TI permitida. Devolve erro se a fonte não
@@ -47,13 +48,12 @@ func NewThreatIntelEngine(allowlist []string, lookup TILookup) *ThreatIntelEngin
 	return &ThreatIntelEngine{allowlist: m, lookup: lookup}
 }
 
-// DefaultThreatIntelEngine usa FCF_THREAT_INTEL_ALLOWLIST e um lookup que
-// falha fechado (sem rede) — a integração HTTP real só corre para hosts
-// explicitamente permitidos, via lookup injetado em produção.
+// DefaultThreatIntelEngine usa FCF_THREAT_INTEL_ALLOWLIST + clientes HTTP
+// reais (Prompt 7) para provedores conhecidos. Hosts fora da allowlist
+// NUNCA são consultados (fail-closed); APIs sem chave configurada devolvem
+// erro tratado como "sem contexto" pelo Enrich (nunca trava o pipeline).
 func DefaultThreatIntelEngine() *ThreatIntelEngine {
-	return NewThreatIntelEngine(ThreatIntelAllowlist(), func(indicator, source string) (TIContext, error) {
-		return TIContext{}, fmt.Errorf("fonte TI %q sem cliente configurado", source)
-	})
+	return NewThreatIntelEngine(ThreatIntelAllowlist(), DefaultTILookup())
 }
 
 // IsAllowedSource confirma se o host está na allowlist.

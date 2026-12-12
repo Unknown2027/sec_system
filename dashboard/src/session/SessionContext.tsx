@@ -1,57 +1,87 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { sessionFromToken } from '../api/client'
+import { api, identityFromSession } from '../api/client'
 import type { SessionIdentity } from '../api/client'
 import { SessionCtx, SIM_IDENTITY } from './sessionContext'
 import type { DataMode, SessionState } from './sessionContext'
 
-const LS_KEY = 'fcf-dashboard-jwt'
+// Apenas o MODO (real/simulation) é persistido. O JWT NUNCA é guardado:
+// a sessão real vive no cookie HttpOnly + CSRF do servidor.
 const LS_MODE = 'fcf-dashboard-mode'
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [identity, setIdentity] = useState<SessionIdentity | null>(() => {
+  const [identity, setIdentity] = useState<SessionIdentity | null>(null)
+  const [booting, setBooting] = useState(true)
+  const [mode, setModeState] = useState<DataMode>(() => {
     try {
-      const raw = localStorage.getItem(LS_KEY)
-      return raw ? sessionFromToken(raw) : null
+      return localStorage.getItem(LS_MODE) === 'simulation' ? 'simulation' : 'real'
     } catch {
-      return null
+      return 'real'
     }
   })
-  const [mode, setModeState] = useState<DataMode>(() => {
-    const raw = localStorage.getItem(LS_MODE)
-    return raw === 'simulation' ? 'simulation' : 'real'
-  })
 
-  const login = useCallback((token: string) => {
-    const id = sessionFromToken(token)
-    localStorage.setItem(LS_KEY, id.token)
-    setIdentity(id)
+  // Restaura a sessão a partir do cookie (refresh da página mantém login).
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const info = await api.getSession(null)
+        if (!cancelled && info?.subject) {
+          setIdentity(identityFromSession(info))
+          setModeState('real')
+        }
+      } catch {
+        /* sem sessão por cookie: mostra Login */
+      } finally {
+        if (!cancelled) setBooting(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const loginComToken = useCallback(async (accessToken: string) => {
+    const info = await api.createSession(accessToken.trim())
+    setIdentity(identityFromSession(info))
     setModeState('real')
-    localStorage.setItem(LS_MODE, 'real')
+    try {
+      localStorage.setItem(LS_MODE, 'real')
+    } catch {
+      /* storage indisponível: sessão continua por cookie */
+    }
   }, [])
 
   const loginSimulation = useCallback(() => {
     setIdentity(SIM_IDENTITY)
     setModeState('simulation')
-    localStorage.setItem(LS_MODE, 'simulation')
+    try {
+      localStorage.setItem(LS_MODE, 'simulation')
+    } catch {
+      /* ignore */
+    }
   }, [])
 
   const logout = useCallback(() => {
+    void api.deleteSession(null).catch(() => undefined)
     setIdentity(null)
-    localStorage.removeItem(LS_KEY)
   }, [])
 
   const setMode = useCallback((m: DataMode) => {
     setModeState(m)
-    localStorage.setItem(LS_MODE, m)
+    try {
+      localStorage.setItem(LS_MODE, m)
+    } catch {
+      /* ignore */
+    }
     if (m === 'simulation') {
       setIdentity((prev) => prev ?? SIM_IDENTITY)
     }
   }, [])
 
   const value = useMemo<SessionState>(
-    () => ({ identity, mode, login, loginSimulation, logout, setMode }),
-    [identity, mode, login, loginSimulation, logout, setMode],
+    () => ({ identity, mode, booting, loginComToken, loginSimulation, logout, setMode }),
+    [identity, mode, booting, loginComToken, loginSimulation, logout, setMode],
   )
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>
 }

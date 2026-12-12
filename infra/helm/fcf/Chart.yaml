@@ -1,0 +1,14 @@
+apiVersion: v2
+name: fcf
+description: FCF — Full-Cycle Framework (Helm chart para Kubernetes)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+maintainers:
+  - name: FCF Team
+    email: ops@fcf.local
+keywords:
+  - security
+  - observability
+  - forensics
+  - containment

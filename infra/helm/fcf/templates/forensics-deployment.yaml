@@ -1,0 +1,72 @@
+{{- if .Values.forensics.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fcf.fullname" . }}-forensics
+  labels: {{- include "fcf.labels" . | nindent 4 }}
+    app: fcf-forensics
+spec:
+  replicas: {{ .Values.forensics.replicaCount }}
+  selector:
+    matchLabels: {{- include "fcf.selectorLabels" . | nindent 6 }}
+      app: fcf-forensics
+  template:
+    metadata:
+      labels: {{- include "fcf.selectorLabels" . | nindent 8 }}
+        app: fcf-forensics
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: forensics
+          image: "{{ .Values.forensics.image.repository }}:{{ .Values.forensics.image.tag }}"
+          imagePullPolicy: {{ .Values.forensics.image.pullPolicy }}
+          args: ["serve-http"]
+          ports:
+            - name: http
+              containerPort: 8087
+              protocol: TCP
+            - name: metrics
+              containerPort: 9091
+              protocol: TCP
+          env:
+            - name: FCF_FORENSICS_HTTP_BIND
+              value: "0.0.0.0:8087"
+            - name: FCF_FORENSICS_S3_USE_TLS
+              value: "{{ .Values.forensics.env.FCF_FORENSICS_S3_USE_TLS }}"
+            - name: FCF_FORENSICS_OBJECT_LOCK
+              value: "{{ .Values.forensics.env.FCF_FORENSICS_OBJECT_LOCK }}"
+            - name: FCF_LOG_FORMAT
+              value: "json"
+            - name: FCF_METRICS_ADDR
+              value: ":9091"
+          envFrom:
+            - secretRef:
+                name: fcf-forensics-secret
+          resources: {{- toYaml .Values.forensics.resources | nindent 12 }}
+          volumeMounts:
+            - name: forensics-store
+              mountPath: /var/lib/fcf/forensics
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: forensics-store
+          emptyDir: {}
+{{- end }}

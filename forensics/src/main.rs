@@ -6,6 +6,8 @@
 //! fcf-forensics ingest-file <decision_record.jsonl> [--store <dir>]
 //! fcf-forensics verify-chain [--store <dir>] [--client <id>]
 //! fcf-forensics bundle <forensic_ref> [--store <dir>] [--out <dir>]
+//! fcf-forensics dossier <forensic_ref> [--store <dir>] [--out <ficheiro.zip>] [--reason <motivo>]
+//! fcf-forensics verify-bundle <arquivo.zip>
 //! fcf-forensics verify <bundle.json>
 //! ```
 //! Ambiente: `FCF_FORENSICS_STORE`, `FCF_FORENSICS_BYOK_KEY` /
@@ -147,6 +149,22 @@ fn record_to_ingest(rec: &DecisionRecord, artifact: Vec<u8>) -> IngestRequest {
 /// Handler partilhado Kafka/ficheiro: ingere o artefacto do registo
 /// (base64 em `artifact_b64`, texto em `artifact_text`, ou bytes do registo).
 fn handle_record(svc: &IngestService, rec: &DecisionRecord) -> anyhow::Result<()> {
+    let __obs_start = std::time::Instant::now();
+    let __res = handle_record_inner(svc, rec);
+    match &__res {
+        Ok(()) => {
+            fcf_forensics::obs::INGEST_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            fcf_forensics::obs::observe_ingest(__obs_start);
+        }
+        Err(_) => {
+            fcf_forensics::obs::INGEST_REJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fcf_forensics::obs::emit_span("forensics.ingest", __obs_start, "fcf-forensics");
+    __res
+}
+
+fn handle_record_inner(svc: &IngestService, rec: &DecisionRecord) -> anyhow::Result<()> {
     let artifact = match rec.attributes.get("artifact_b64") {
         Some(b64) if !b64.trim().is_empty() => {
             use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -167,6 +185,14 @@ fn handle_record(svc: &IngestService, rec: &DecisionRecord) -> anyhow::Result<()
         &item.sha256_hex[..12.min(item.sha256_hex.len())]
     );
     Ok(())
+}
+
+/// Prompt 5: servidor HTTP de ingestão para o spool do agente
+/// (POST /ingest). Bind `FCF_FORENSICS_HTTP_BIND` (loopback por omissão),
+/// auth `FCF_FORENSICS_AUTH_TOKEN` (Bearer) quando definida.
+fn cmd_serve_http(args: &[String]) -> anyhow::Result<()> {
+    let svc = IngestService::open(store_from_args(args))?;
+    fcf_forensics::http_ingest::serve_http(svc)
 }
 
 fn cmd_ingest_file(args: &[String]) -> anyhow::Result<()> {
@@ -367,6 +393,124 @@ fn cmd_bundle(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Prompt 9: Dossier Judicial completo em `.zip` assinado (manifest, cadeia,
+/// blobs cifrados, wrapped keys, access log, correlação, HTML/PDF/STIX).
+fn cmd_dossier(args: &[String]) -> anyhow::Result<()> {
+    let forensic_ref = args
+        .iter()
+        .find(|a| !a.starts_with('-') && a.as_str() != "dossier")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("uso: dossier <forensic_ref> [--store <dir>] [--out <ficheiro.zip>] [--reason <motivo>]"))?;
+    let store_dir = store_from_args(args);
+    let svc = IngestService::open(&store_dir)?;
+    let cases = svc.store.load_cases()?;
+    let case = cases
+        .iter()
+        .filter(|c| c.forensic_ref == forensic_ref)
+        .max_by_key(|c| c.opened_at_utc_ms)
+        .ok_or_else(|| anyhow::anyhow!("caso '{forensic_ref}' não encontrado no store"))?
+        .clone();
+    let items = svc.store.load_items()?;
+    let records = svc.store.load_chain()?;
+    let tenant_records: Vec<ChainRecord> = records.iter().filter(|r| r.client_id == case.client_id).cloned().collect();
+    let verdict = chain::verify_chain(&tenant_records);
+    if !verdict.valid {
+        anyhow::bail!("cadeia inválida — dossier recusado: {}", verdict.detail);
+    }
+    let tables = AttributionTables::load_from_dir(store_dir.parent().unwrap_or(Path::new("."))).unwrap_or_default();
+    let trio = case.golden_trio.clone();
+    let internal = attribution::attribute_internal(&trio.src_ip, timeync::now_utc_ms(), &tables);
+    let history_refs: Vec<String> = items.iter()
+        .filter(|i| i.client_id == case.client_id && i.decision_id == case.decision_id)
+        .filter_map(|i| i.attributes.get("history_ref")).filter(|v| !v.is_empty()).cloned().collect();
+    let (dst_ip, dst_port, protocol) = case_net_attrs(&case, &items);
+    let external = attribution::attribute_external(&trio, &dst_ip, &dst_port, &protocol, history_refs, &tables);
+    let xai = xai_from_case(&case, &items);
+    let bundle = bundle::build_bundle(&case, &items, xai, internal, external, verdict.clone(), &svc.signer)?;
+
+    // chain.jsonl do tenant (linhas crus do ledger, ordem preservada).
+    let chain_jsonl: Vec<u8> = tenant_records.iter()
+        .map(|r| serde_json::to_string(r).unwrap_or_default())
+        .collect::<Vec<_>>().join("\n").into_bytes();
+    // Blobs cifrados + wrapped keys + access log (só do caso/tenant).
+    let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
+    for item in &bundle.evidence {
+        let ct = svc.store.read_blob(&case.client_id, &item.evidence_id)?;
+        blobs.push((format!("blobs/{}.bin.enc", item.evidence_id), ct));
+    }
+    let wk: Vec<_> = svc.store.load_wrapped_keys()?.into_iter()
+        .filter(|w| w.client_id == case.client_id && bundle.evidence.iter().any(|e| e.evidence_id == w.evidence_id))
+        .collect();
+    let wrapped_keys_jsonl: Vec<u8> = wk.iter().map(|w| serde_json::to_string(w).unwrap_or_default())
+        .collect::<Vec<_>>().join("\n").into_bytes();
+    let reason = opt_arg(args, "--reason").unwrap_or_else(|| format!("dossier {forensic_ref}"));
+    let access = svc.store.load_access()?;
+    let mut access_lines: Vec<String> = access.iter()
+        .filter(|a| a.client_id == case.client_id)
+        .map(|a| serde_json::to_string(a).unwrap_or_default()).collect();
+    // Regista a exportação DESTE dossier antes de o servir (cadeia de custódia).
+    for item in &bundle.evidence {
+        let rec = chain::AccessRecord {
+            client_id: case.client_id.clone(),
+            evidence_id: item.evidence_id.clone(),
+            action: "export".into(),
+            actor: "cli".into(),
+            reason: reason.clone(),
+            at_utc_ms: timeync::now_utc_ms(),
+        };
+        svc.store.append_access(&rec)?;
+        access_lines.push(serde_json::to_string(&rec).unwrap_or_default());
+    }
+    let correlation_json = serde_json::to_vec_pretty(&serde_json::json!({
+        "internal_attribution": bundle.internal_attribution,
+        "external_attribution": bundle.external_attribution,
+        "xai": bundle.xai,
+        "timeline": bundle.timeline,
+        "golden_trio": bundle.golden_trio,
+    }))?;
+    let inputs = bundle::DossierInputs {
+        bundle_json: bundle::bundle_to_json(&bundle)?,
+        chain_jsonl,
+        blobs,
+        wrapped_keys_jsonl,
+        access_jsonl: access_lines.join("\n").into_bytes(),
+        correlation_json,
+    };
+    let zip = bundle::build_dossier_zip(&inputs, &bundle, &svc.signer)?;
+    let out_path = opt_arg(args, "--out").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{}.dossier.zip", sanitize(&forensic_ref))));
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() { std::fs::create_dir_all(parent)?; }
+    }
+    std::fs::write(&out_path, &zip)?;
+    // Auto-verificação offline imediata (o que um perito externo faria).
+    let detail = bundle::verify_dossier_zip(&zip)?;
+    println!("dossier escrito: {} ({} bytes)", out_path.display(), zip.len());
+    println!("verificação offline: {detail}");
+    println!("verificar externamente: fcf-forensics verify-bundle {}", out_path.display());
+    Ok(())
+}
+
+/// Prompt 9: verificação offline standalone de um dossier zipado.
+fn cmd_verify_bundle(args: &[String]) -> anyhow::Result<()> {
+    let path = args
+        .iter()
+        .find(|a| !a.starts_with('-') && a.as_str() != "verify-bundle")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("uso: verify-bundle <arquivo.zip>"))?;
+    let zip = std::fs::read(&path)?;
+    match bundle::verify_dossier_zip(&zip) {
+        Ok(detail) => {
+            println!("verificação {}: {}", path, detail);
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("verificação FALHOU ✗ {}: {e}", path);
+            anyhow::bail!("dossier não íntegro: {e}")
+        }
+    }
+}
+
 fn cmd_verify(args: &[String]) -> anyhow::Result<()> {
     let path = args
         .iter()
@@ -468,12 +612,36 @@ fn cmd_serve_kafka(_args: &[String]) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Prompt 11: métricas + healthcheck p/ Docker distroless.
+    fcf_forensics::obs::init_start_time();
+    fcf_forensics::obs::start_metrics_server("fcf-forensics");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--healthcheck" || a == "-healthcheck") {
+        let target = std::env::var("FCF_FORENSICS_HTTP_BIND")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "127.0.0.1:8087".to_string());
+        let target = if let Some(rest) = target.strip_prefix("0.0.0.0") {
+            format!("127.0.0.1{rest}")
+        } else if target.starts_with(':') {
+            format!("127.0.0.1{target}")
+        } else {
+            target
+        };
+        match std::net::TcpStream::connect(&target) {
+            Ok(_) => return Ok(()),
+            Err(e) => anyhow::bail!("healthcheck falhou ({target}): {e}"),
+        }
+    }
     let cmd = args.first().cloned().unwrap_or_else(|| "serve".into());
     match cmd.as_str() {
         "ingest-file" => cmd_ingest_file(&args),
+        "serve-http" => cmd_serve_http(&args),
         "verify-chain" => cmd_verify_chain(&args),
         "bundle" => cmd_bundle(&args),
+        "dossier" => cmd_dossier(&args),
+        "verify-bundle" => cmd_verify_bundle(&args),
         "verify" => cmd_verify(&args),
         "serve" => {
             if let Some(path) = opt_arg(&args, "--file") {
@@ -494,7 +662,11 @@ fn main() -> anyhow::Result<()> {
                  ingest-file <decision_record.jsonl> [--store <dir>]\n  \
                  verify-chain [--store <dir>] [--client <id>]\n  \
                  bundle <forensic_ref> [--store <dir>] [--out <dir>]\n  \
+                 dossier <forensic_ref> [--store <dir>] [--out <ficheiro.zip>] [--reason <motivo>]\n  \
+                 verify-bundle <arquivo.zip>\n  \
                  verify <bundle.json>\n\nAmbiente: FCF_FORENSICS_STORE, FCF_FORENSICS_BYOK_KEY, \
+                 FCF_FORENSICS_KMS_PROVIDER (env|vault-transit|aws-kms), FCF_TSA_URL, \
+                 FCF_NTP_SERVER, FCF_NTP_MAX_DRIFT_MS, FCF_S3_BUCKET, \
                  FCF_FORENSICS_ED25519_SEED, FCF_KAFKA_BROKERS"
             );
             Ok(())

@@ -14,11 +14,13 @@ pub use crate::core_decision_service_server::{CoreDecisionService, CoreDecisionS
 
 pub mod config;
 pub mod decision;
+pub mod obs; // Prompt 11: métricas Prometheus + tracing OTLP
 pub mod rules;
 pub mod ml_scorer;
 pub mod action;
 pub mod signing;
 pub mod grpc_server;
+pub mod policy_store;
 
 // O ficheiro src/prost.rs é mantido como espelho manual de referência
 // (para ambientes sem protoc/tonic-build); não é incluído na árvore de
@@ -33,6 +35,8 @@ pub struct CoreState {
     pub decisions: Arc<decision::DecisionStore>,
     /// Scorer de ameaça (Passo 5): ML opt-in ou determinístico.
     pub scorer: Arc<dyn rules::ThreatScorer>,
+    /// Políticas dinâmicas por tenant + registro de agentes (Prompt 3).
+    pub policies: Arc<policy_store::PolicyStore>,
 }
 
 impl CoreState {
@@ -44,6 +48,8 @@ impl CoreState {
         // Passo 5: ML só quando threat_scoring.enabled (opt-in); sem
         // artefactos ⇒ determinístico (nunca falha o arranque).
         let scorer = ml_scorer::scorer_from_config(cfg.threat_scoring.enabled);
-        Ok(CoreState { cfg, rules, decisions, scorer })
+        // Prompt 3: políticas dinâmicas por tenant (mesmo sink de auditoria).
+        let policies = Arc::new(policy_store::PolicyStore::open(&cfg.audit.log_sink)?);
+        Ok(CoreState { cfg, rules, decisions, scorer, policies })
     }
 }

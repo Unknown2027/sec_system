@@ -36,11 +36,14 @@ go run ./cmd/fcf-api
 
 ## Login
 
-Aceda com um **JWT (HS256)** cujas claims `sub`, `client_id`, `role` e `exp` sejam
-válidas (o `role` deve ser um dos papéis da API; `mfa=true` é exigido para
-`/forensics` quando não se é `forensic_investigator`). O token fica em
-`localStorage` (`fcf-dashboard-jwt`) e é validado na abertura. Para exercitar a UI
-sem backend, use **«Entrar em modo SIMULAÇÃO»**.
+Autenticação **SSO/OIDC**: em produção o access token do IdP (RS256/EdDSA,
+verificado via JWKS no servidor) é trocado uma única vez por
+`POST /api/v1/auth/session`, que emite cookie `HttpOnly; Secure; SameSite=Strict`
++ token CSRF (header `X-CSRF-Token`). **Nada é guardado em `localStorage`**
+(apenas o modo real/simulação). O fallback “access token colado” existe só
+para dev (HS256 da API apenas com `FCF_ALLOW_HS256_DEV=1`, proibido em
+produção). Configure `VITE_SSO_URL` para mostrar o botão SSO. Para exercitar
+a UI sem backend, use **«Entrar em modo SIMULAÇÃO»**.
 
 ## Os 5 ecrãs
 

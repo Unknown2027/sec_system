@@ -11,8 +11,9 @@ option java_outer_classname = "CoreProto";
 // ---------------------------------------------------------------------------
 // Este serviço recebe eventos normalizados do pipeline, aplica um motor de
 // regras (placeholder para o modelo de ML) e expõe uma interface de
-// ação de contenção que opera em modo DRY-RUN: apenas regista a decisão
-// e o plano de reversibilidade, sem executar nada destrutivo.
+// ação de contenção. Em `dry_run` apenas regista a decisão e o plano de
+// reversibilidade; em `auto_contain` enfileira ordens assinadas reais para
+// os agentes (entrega via RegisterAgent/AgentHeartbeat — Prompt 5).
 // ---------------------------------------------------------------------------
 
 service CoreDecisionService {
@@ -20,13 +21,36 @@ service CoreDecisionService {
   // juntamente com um score de confiança e referência ao audit-decision log.
   rpc HandleNormalizedEvent(NormalizedEvent) returns (Decision);
 
-  // Interface de "ação de contenção". No dry-run actual, apenas regista
-  // a decisão/plano de reversibilidade. Não executa ações destrutivas.
+  // Interface de "ação de contenção". Em dry-run apenas regista a
+  // decisão/plano de reversibilidade. Em auto_contain, enfileira também a
+  // ordem assinada para execução real e reversível pelo agente.
   rpc RequestContainmentAction(ContainmentActionRequest) returns (ActionPlanResult);
 
   // Kill-switch / rollback por ação, decisão ou caso legal (Ledger de
-  // Reversibilidade). Idempotente; apenas marca o dry-run como revertido.
+  // Reversibilidade). Idempotente; marca a ação como revertida e enfileira
+  // ordens de rollback assinadas para os agentes (Prompt 5).
   rpc RollbackAction(RollbackRequest) returns (RollbackResult);
+
+  // --- Sincronização dinâmica de políticas (Prompt 3: api -> core -> agent) ---
+
+  // Control Plane (api) envia snapshot completo da política do tenant
+  // (postura, opt-ins com consentimento, ativos protegidos, canaries,
+  // deception) com revisão monotônica. O Core persiste por client_id e
+  // aplica em tempo de execução (RuleEngine + ContainmentActionService);
+  // revisões obsoletas (<= atual) são rejeitadas.
+  rpc SyncTenantPolicy(SyncTenantPolicyRequest) returns (SyncTenantPolicyResponse);
+
+  // Agente regista-se no arranque (agent_id, client_id, OS, versão, sensores)
+  // e recebe a política mais recente do tenant + comandos pendentes.
+  rpc RegisterAgent(RegisterAgentRequest) returns (AgentSyncResponse);
+
+  // Heartbeat periódico do agente: atualiza saúde/sensores e recebe a
+  // revisão mais recente da política/flags e comandos pendentes (assinados).
+  rpc AgentHeartbeat(AgentHeartbeatRequest) returns (AgentSyncResponse);
+
+  // Inventário de agentes registados (usado por GET /api/v1/agents no Control
+  // Plane). Filtro opcional por tenant; vazio = todos.
+  rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
 }
 
 // ---------------------------------------------------------------------------
@@ -97,12 +121,17 @@ message ContainmentActionRequest {
 
 message ActionPlanResult {
   string action_id = 1;           // UUID da ação registada
-  string status = 2;              // "dry_run_recorded" | "rejected"
+  string status = 2;              // "dry_run_recorded" | "queued_for_agent" | "rejected"
   string decision_log_ref = 3;    // referência ao log de decisão
   bool reversible = 4;            // true: existe plano de reversibilidade
   string reversibility_plan = 5;  // resumo dos passos de rollback
   string client_id = 6;           // tenant dono da ação (multitenancy)
   string forensic_ref = 7;        // ref. do pedido forensics (só capture_forensic_snapshot)
+
+  // --- Prompt 5: execução real auditável ---
+  bool dry_run = 8;               // true = só registo; false = ordem real enfileirada (auto_contain)
+  int64 ttl_seconds = 9;          // TTL efetivo aplicado à ordem (0 = sem TTL explícito)
+  int64 expires_at_ms = 10;       // epoch ms em que a atuação expira (rollback automático no agente)
 }
 
 // Pedido de kill-switch/rollback. Exatamente um seletor deve vir preenchido:
@@ -120,4 +149,120 @@ message RollbackResult {
   int32 rolled_back = 2;          // nº de ações revertidas neste pedido
   string detail = 3;
   repeated string action_ids = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Sincronização dinâmica de políticas e registro de agentes (Prompt 3)
+// ---------------------------------------------------------------------------
+
+// Opt-in de um módulo de monitorização (UEBA/DLP/tráfego de rede).
+// INV-1: sem consent_record_ref válido, enabled é ignorado (fail-closed).
+message OptInPolicy {
+  bool enabled = 1;
+  string consent_record_ref = 2;  // "" / "null" = sem consentimento registrado
+}
+
+// Canary/deception configurado no Control Plane para o tenant.
+message CanaryPolicy {
+  string id = 1;
+  string kind = 2;                // "canary_file" | "canary_token" | "honeypot" | "tarpit_port" | ...
+  string target = 3;              // caminho de ficheiro, token ou host:porta
+  bool active = 4;
+}
+
+// Flags de Cyber Deception do tenant (INV-5: tudo false por omissão).
+message DeceptionPolicy {
+  bool enabled = 1;
+  bool honeypots = 2;
+  bool canary_tokens = 3;
+  bool tarpit = 4;
+  repeated uint32 tarpit_ports = 5; // portas armadilhadas derivadas dos canaries tarpit_port
+}
+
+// Snapshot completo e versionado da política de um tenant.
+message TenantPolicy {
+  string client_id = 1;
+  string automation_level = 2;    // "observe" | "dry_run" | "auto_contain"
+  OptInPolicy ueba = 3;
+  OptInPolicy dlp = 4;
+  OptInPolicy network_traffic = 5;
+  repeated string protected_assets = 6;
+  repeated CanaryPolicy canaries = 7;
+  DeceptionPolicy deception = 8;
+  uint64 revision = 9;            // revisão monotônica atribuída/persistida pelo Core
+  int64 updated_at_ms = 10;
+}
+
+message SyncTenantPolicyRequest {
+  TenantPolicy policy = 1;
+  string source = 2;              // origem auditada (ex.: "api:posture_update")
+}
+
+message SyncTenantPolicyResponse {
+  string status = 1;              // "synced" | "stale_revision" | "rejected"
+  uint64 revision = 2;            // revisão vigente após o pedido
+  string detail = 3;
+}
+
+// Registo de agente (reportado pelo próprio agente no arranque/heartbeat).
+message AgentInfo {
+  string agent_id = 1;
+  string client_id = 2;
+  string os = 3;                  // ex.: "linux", "windows", "macos"
+  string version = 4;             // versão do binário do agente
+  string status = 5;              // "online" | "degraded" | ...
+  map<string, string> sensors = 6; // nome do sensor -> estado ("enabled"|"disabled"|"blocked_consent")
+  int64 last_seen_ms = 7;
+  int64 registered_at_ms = 8;
+  uint64 policy_revision = 9;     // última revisão de política aplicada pelo agente
+}
+
+message RegisterAgentRequest {
+  AgentInfo agent = 1;
+}
+
+message AgentHeartbeatRequest {
+  AgentInfo agent = 1;
+}
+
+// Comando pendente entregue ao agente (ação registrada no Core, ainda não
+// consumida por nenhum agente). A assinatura HMAC vincula
+// decision_id+client_id+event_id (verificação no atuador do agente, INV-2).
+// Em `auto_contain` o agente executa de facto; em `dry_run` apenas regista.
+// `action_type == "rollback_action"` = ordem de reversão de `rollback_of`
+// (kill-switch, Prompt 5) — executada mesmo com a decisão já revertida no Core.
+message AgentCommand {
+  string action_id = 1;
+  string decision_id = 2;
+  string event_id = 3;
+  string client_id = 4;
+  string action_type = 5;         // nome canónico do Core (ex.: "block_ip", "rollback_action")
+  string target = 6;
+  string decision_signature = 7;  // HMAC do Core sobre decision|id|client|event
+  int64 created_at_ms = 8;
+
+  // --- Prompt 5: atuação real, segura e reversível ---
+  map<string, string> params = 9; // ex.: {"ttl_seconds": "1800", "pid": "1234", "start_time": "…"}
+  int64 ttl_seconds = 10;         // 0 = sem TTL (sem expiração automática pelo Core)
+  int64 expires_at_ms = 11;       // 0 = sem expiração; o agente faz rollback ao atingir este instante
+  bool dry_run = 12;              // true = agente só regista (legado/dry_run); false = executar de facto
+  string rollback_of = 13;        // action_id revertido (só quando action_type == "rollback_action")
+}
+
+// Resposta comum a RegisterAgent/AgentHeartbeat: política mais recente do
+// tenant (para o agente aplicar dinamicamente) + comandos pendentes.
+message AgentSyncResponse {
+  string status = 1;              // "registered" | "ok"
+  AgentInfo agent = 2;            // estado persistido após o contacto
+  TenantPolicy policy = 3;        // política vigente do tenant (pode ser default)
+  repeated AgentCommand pending_commands = 4;
+  int64 server_time_ms = 5;
+}
+
+message ListAgentsRequest {
+  string client_id = 1;           // vazio = todos os tenants
+}
+
+message ListAgentsResponse {
+  repeated AgentInfo agents = 1;
 }

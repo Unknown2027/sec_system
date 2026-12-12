@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX Toolset — instalador MSI do fcf-agent (Prompt 6, Req. 4).
+  Compilar (num host Windows com WiX v4+):
+    wix build fcf-agent.wix -o fcf-agent.msi
+  O utilitário `heat` gera o fragmento de ficheiros:
+    heat dir ..\..\agent\target\x86_64-pc-windows-msvc\release -cg BinFiles -dr INSTALLFOLDER -o bin.wxs
+  Ou simplesmente inclua o binário diretamente como abaixo.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="FCF Endpoint Agent" Manufacturer="FCF Security"
+           Version="0.1.0" UpgradeCode="B7A24E10-6C3F-4D8B-9A51-2F0C8D1E5B47"
+           Scope="perMachine" Compressed="yes">
+
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Já existe uma versão mais recente do FCF Agent." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Feature Id="MainFeature" Title="FCF Endpoint Agent" Level="1">
+      <ComponentRef Id="AgentExe" />
+      <ComponentRef Id="AgentConfig" />
+      <ComponentRef Id="AgentService" />
+    </Feature>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="FCF">
+          <Component Id="AgentExe" Guid="A1B2C3D4-5E6F-4789-AB01-23456789ABCD">
+            <File Id="fcf-agent.exe" Name="fcf-agent.exe"
+                  Source="..\..\agent\target\x86_64-pc-windows-msvc\release\fcf-agent.exe"
+                  KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="CommonAppDataFolder">
+        <Directory Id="FCFDATA" Name="FCF">
+          <Directory Id="FCFSPOOL" Name="spool" />
+          <Directory Id="FCFQUAR" Name="quarantine" />
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Directory Id="ProgramFiles64Folder">
+      <Directory Id="FCFCONFIG" Name="FCF">
+        <Component Id="AgentConfig" Guid="B2C3D4E5-6F78-49AB-BC12-3456789ABCDE">
+          <File Id="agent.yaml" Name="agent.yaml"
+                Source="..\..\agent\config\agent.yaml" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Component Id="AgentService" Guid="C3D4E5F6-789A-4ABC-CD23-456789ABCDEF"
+               Directory="INSTALLFOLDER">
+      <ServiceInstall Id="FCFAgentService"
+                      Name="FCFAgent"
+                      DisplayName="FCF Endpoint Agent"
+                      Description="Sensor e atuador de endpoint FCF (telemetria em tempo real e contenção assinada)."
+                      Type="ownProcess"
+                      Start="auto"
+                      Account="LocalSystem"
+                      ErrorControl="normal" />
+      <ServiceControl Id="StartFCFAgent" Name="FCFAgent"
+                      Start="install" Stop="both" Remove="uninstall"
+                      Wait="yes" />
+    </Component>
+
+    <Property Id="ARPCOMMENTS" Value="FCF Endpoint Agent — sensor comercial cross-platform" />
+  </Package>
+</Wix>

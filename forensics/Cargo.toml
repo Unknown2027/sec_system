@@ -32,6 +32,9 @@ ed25519-dalek = { version = "2", features = ["std"] }
 chacha20poly1305 = "0.10"
 base64 = "0.22"
 
+# Cliente HTTP síncrono (TLS via rustls) p/ Vault Transit, AWS KMS, TSA RFC 3161 e S3.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
 # PDF do dossier (asting mínimo, sem dependências nativas).
 printpdf = "0.7"
 

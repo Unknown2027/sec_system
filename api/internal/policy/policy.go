@@ -50,9 +50,15 @@ func DefaultRule() Rule {
 	}
 }
 
-// actions que nunca podem atingir um ativo crítico protegido.
+// actions que nunca podem atingir um ativo crítico protegido. Prompt 5
+// (fecho): inclui os aliases granulares aceitar pelo Core/agente
+// (block_port, isolate_interface, suspend/kill/quarantine_process) —
+// mesmo conjunto que de facto atinge o host; forensic fica isento.
 var ProtectionSensitive = map[string]bool{
-	"block_ip": true, "block_host": true, "isolate_endpoint": true, "kill_and_quarantine": true,
+	"block_ip": true, "block_host": true, "block_port": true,
+	"isolate_endpoint": true, "isolate_interface": true,
+	"kill_and_quarantine": true, "suspend_process": true,
+	"kill_process": true, "quarantine_process": true,
 }
 
 func (r Rule) Matches(f Facts) bool {

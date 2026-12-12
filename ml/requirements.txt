@@ -5,3 +5,7 @@ onnxruntime>=1.18
 skl2onnx>=1.17
 onnxconverter-common>=1.14
 pytest>=8.0
+# Prompt 8 (opcional p/ treino robusto): LightGBM/XGBoost se disponíveis;
+# fallback interno é HistGradientBoostingClassifier (sklearn) exportável ONNX.
+# lightgbm>=4.0
+# xgboost>=2.0

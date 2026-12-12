@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../api/client'
-import type { SessionIdentity } from '../../api/client'
 import {
   Badge, Banner, EmptyState, GhostButton, Panel, PrimaryButton,
   SimulationTag, Spinner,
 } from '../../components/ui'
 import { useSession } from '../../session/sessionContext'
+import { sceneStore } from '../../hooks/sceneStore'
 
 type Tone = 'ok' | 'warn' | 'danger' | 'neutral' | 'accent'
 interface CardData { label: string; value: string | number; tone: Tone; hint?: string }
@@ -18,6 +18,14 @@ export function OverviewScreen() {
   const [cards, setCards] = useState<CardData[]>([])
   const [healthStatus, setHealthStatus] = useState<'online' | 'offline' | 'unknown'>('unknown')
 
+  // Olho Onírico: publica loading/erros para o humor + toasts (sem mudar lógica).
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('dream-loading', { detail: { screen: 'overview', loading } }))
+  }, [loading])
+  useEffect(() => {
+    if (error && !sim) sceneStore.publish('danger', `Control Plane: ${error} — verifica JWT, rede e tenant.`)
+  }, [error, sim])
+
   const loadAll = useCallback(async () => {
     if (sim || !identity) {
       setCards([])
@@ -29,7 +37,7 @@ export function OverviewScreen() {
     setLoading(true)
     setError(null)
     try {
-      const [healthRes, flagsRes, canariesRes, optInsRes, protectedRes, auditRes, forensicRes] =
+      const [healthRes, flagsRes, canariesRes, optInsRes, protectedRes, auditRes, forensicRes, incidentsRes] =
         await Promise.all([
           api.health(identity),
           api.getFeatureFlags(identity),
@@ -38,6 +46,8 @@ export function OverviewScreen() {
           api.getProtected(identity),
           api.audit(identity),
           api.forensicCases(identity),
+          // Prompt 4: feed real tolerante a falha (contagens a zero se indisponível).
+          api.listIncidents(identity, { limit: 200 }).catch(() => ({ incidents: [], total: 0 })),
         ])
 
       const health = healthRes?.status === 'ok' ? 'online' : 'offline'
@@ -50,6 +60,13 @@ export function OverviewScreen() {
       const auditEntries = (auditRes as { entries: { seq: number }[] }).entries?.length ?? 0
       const forensicCases = (forensicRes as { cases: unknown[] }).cases?.length ?? 0
       const automationLevel = (flagsRes as { automation_level?: string }).automation_level ?? 'observe'
+      const incidentList = ((incidentsRes as { incidents?: Array<{ severity: number; status: string }> }).incidents) ?? []
+      const incidentTotal = (incidentsRes as { total?: number }).total ?? incidentList.length
+      // Olho Onírico: cada evento real cria um pico de frequência no chão.
+      if (incidentTotal > 0) sceneStore.pulseIncident()
+      const criticalOpen = incidentList.filter(
+        (i) => i.severity === 2 && (i.status === 'open' || i.status === 'investigating'),
+      ).length
 
       setCards([
         { label: 'Control Plane', value: health === 'online' ? 'ONLINE' : 'OFFLINE', tone: health === 'online' ? 'ok' : 'danger', hint: 'GET /healthz' },
@@ -60,9 +77,12 @@ export function OverviewScreen() {
         { label: 'Opt-ins', value: optInEnabled, tone: optInEnabled > 0 ? 'accent' : 'warn', hint: 'GET /api/v1/optins' },
         { label: 'Ativos Protegidos', value: protectedAssets, tone: protectedAssets > 0 ? 'ok' : 'warn', hint: 'GET /api/v1/protected-assets' },
         { label: 'Casos Forenses', value: forensicCases, tone: forensicCases > 0 ? 'accent' : 'neutral', hint: 'GET /api/v1/forensics/cases' },
+        { label: 'Incidentes (feed)', value: incidentTotal, tone: criticalOpen > 0 ? 'danger' : incidentTotal > 0 ? 'warn' : 'ok', hint: 'GET /api/v1/incidents' },
+        { label: 'Críticos Abertos', value: criticalOpen, tone: criticalOpen > 0 ? 'danger' : 'ok', hint: 'severity=2 · open/investigating' },
       ])
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Erro ao carregar visão geral')
+      const msg = e instanceof Error ? e.message : 'Erro ao carregar visão geral'
+      setError(msg)
       setHealthStatus('offline')
     } finally {
       setLoading(false)
@@ -106,10 +126,10 @@ export function OverviewScreen() {
       {loading && <Spinner label="A carregar indicadores…" />}
       {sim ? (
         <Panel title="Visão Geral" subtitle="Em modo SIMULAÇÃO não há ligação à API real." actions={<SimulationTag />}>
-          <EmptyState title="Sem dados reais" hint="Os incidentes vêm de Kafka (telemetry.correlated / decisions) e ainda não têm endpoint HTTP. Os indicadores aparecerão ao ligar ao Control Plane real." />
+          <EmptyState title="Sem dados reais" hint="Em modo SIMULAÇÃO os indicadores reais não são consultados. Muda para REAL para ver o feed de incidentes (telemetry.correlated/decisions) e os restantes indicadores do Control Plane." />
         </Panel>
       ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-8">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5 lg:grid-cols-5">
           {cards.map((c, i) => <MetricCard key={i} {...c} />)}
         </div>
       )}

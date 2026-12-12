@@ -23,14 +23,17 @@ def main() -> None:
     with open(os.path.join(art, "models.pkl"), "rb") as fh:
         m = pickle.load(fh)
     scaler, scorer, stage_clf = m["scaler"], m["scorer"], m["stage_clf"]
+    nonlinear = getattr(scorer, "coef_", None) is None
     out = {
         "version": 1,
+        "model_kind": "gbm" if nonlinear else "logreg",
+        "nonlinear_onnx_only": nonlinear,
         "features": feature_names(),
         "scaler_mean": scaler.mean_.tolist(),
         "scaler_scale": scaler.scale_.tolist(),
         "scorer": {
-            "coef": scorer.coef_[0].tolist(),
-            "intercept": float(scorer.intercept_[0]),
+            "coef": scorer.coef_[0].tolist() if not nonlinear else [],
+            "intercept": float(scorer.intercept_[0]) if not nonlinear else 0.0,
             "classes": [int(c) for c in scorer.classes_],
         },
         "stage": {

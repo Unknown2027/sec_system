@@ -27,6 +27,13 @@ type mockCore struct {
 	lastTarget string
 	rollbacks  int
 	byCase     string
+	// Prompt 3: estado de sync/inventário para testes.
+	syncs        []*corepb.SyncTenantPolicyRequest
+	syncRevision map[string]uint64
+	syncErr      error
+	agents       []*corepb.AgentInfo
+	listErr      error
+	lastListReq  *corepb.ListAgentsRequest
 }
 
 func (m *mockCore) RequestContainmentAction(_ context.Context, in *corepb.ContainmentActionRequest) (*corepb.ActionPlanResult, error) {
@@ -43,6 +50,39 @@ func (m *mockCore) RollbackAction(_ context.Context, in *corepb.RollbackRequest)
 	m.rollbacks++
 	m.byCase = in.GetCaseId()
 	return &corepb.RollbackResult{Status: "rollback_recorded", RolledBack: 1, ActionIds: []string{"act-1"}}, nil
+}
+
+// SyncTenantPolicy (Prompt 3): atribui revision=0 -> vigente+1 por tenant.
+func (m *mockCore) SyncTenantPolicy(_ context.Context, in *corepb.SyncTenantPolicyRequest) (*corepb.SyncTenantPolicyResponse, error) {
+	if m.syncErr != nil {
+		return nil, m.syncErr
+	}
+	m.syncs = append(m.syncs, in)
+	if m.syncRevision == nil {
+		m.syncRevision = map[string]uint64{}
+	}
+	pol := in.GetPolicy()
+	rev := pol.GetRevision()
+	if rev == 0 {
+		rev = m.syncRevision[pol.GetClientId()] + 1
+	}
+	m.syncRevision[pol.GetClientId()] = rev
+	return &corepb.SyncTenantPolicyResponse{Status: "synced", Revision: rev, Detail: "mock"}, nil
+}
+
+// ListAgents (Prompt 3): devolve o inventário mock filtrado por tenant.
+func (m *mockCore) ListAgents(_ context.Context, in *corepb.ListAgentsRequest) (*corepb.ListAgentsResponse, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	m.lastListReq = in
+	out := make([]*corepb.AgentInfo, 0, len(m.agents))
+	for _, a := range m.agents {
+		if in.GetClientId() == "" || a.GetClientId() == in.GetClientId() {
+			out = append(out, a)
+		}
+	}
+	return &corepb.ListAgentsResponse{Agents: out}, nil
 }
 
 type env struct {
@@ -69,10 +109,14 @@ func newEnv(t *testing.T) *env {
 	os.WriteFile(filepath.Join(dir, "forensic_requests.jsonl"), []byte(line("forensic:a", "tenant-a")+"\n"+line("forensic:b", "tenant-b")+"\n"), 0o600)
 	e := &env{secret: []byte("test-jwt-secret"), pub: priv.Public().(ed25519.PublicKey), priv: priv, dir: dir}
 	e.core = &mockCore{}
-	e.srv = New(Config{
-		JWTSecret: e.secret, LegalPub: e.pub, LegalPriv: e.priv,
+	srv, err := New(Config{
+		JWTSecret: e.secret, AuthHS256Dev: true, LegalPub: e.pub, LegalPriv: e.priv,
 		CoreHMACKey: []byte("test-core-key"), Core: e.core, ForensicsDir: dir,
 	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	e.srv = srv
 	return e
 }
 func (e *env) token(t *testing.T, sub, client string, role auth.Role, mfa bool) string {
@@ -130,7 +174,7 @@ func TestProtectedAssetBlocked(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("adicionar protegido: %d", code)
 	}
-	e.srv.Store().SetPosture("tenant-a", "auto_contain")
+	_ = e.srv.Store().SetPosture(context.Background(), "tenant-a", "auto_contain")
 	resp := e.token(t, "resp1", "tenant-a", auth.RoleIncidentResponder, false)
 	code, _ = e.do(t, "POST", "/api/v1/actions", resp, map[string]any{
 		"decision_id": "dec-1", "action_type": "isolate_endpoint", "target": "dc01.corp",
@@ -143,12 +187,13 @@ func TestProtectedAssetBlocked(t *testing.T) {
 	}
 }
 
-// TestLegalGateFourEyes: contra-ofensiva exige token válido + 4 olhos.
+// TestLegalGateFourEyes: contra-ofensiva exige token válido + 4 olhos em
+// duas etapas (pending -> confirm por 2.ª identidade com MFA).
 func TestLegalGateFourEyes(t *testing.T) {
 	e := newEnv(t)
-	e.srv.Store().SetPosture("tenant-a", "auto_contain")
+	_ = e.srv.Store().SetPosture(context.Background(), "tenant-a", "auto_contain")
 	soc := e.token(t, "soc1", "tenant-a", auth.RoleSOCAnalyst, false)
-	legalRole := e.token(t, "legal1", "tenant-a", auth.RoleLegalApprover, false)
+	legalRole := e.token(t, "legal1", "tenant-a", auth.RoleLegalApprover, true)
 	target := "203.0.113.9"
 	act := "fingerprint_attacker_infra"
 	code, _ := e.do(t, "POST", "/api/v1/actions", soc, map[string]any{
@@ -157,20 +202,32 @@ func TestLegalGateFourEyes(t *testing.T) {
 	if code != 403 {
 		t.Fatalf("sem token legal: esperado 403, obtido %d", code)
 	}
+	// Auto-aprovação declarada no JSON: rejeitada (400).
 	code, _ = e.do(t, "POST", "/api/v1/approvals", soc, map[string]any{
 		"action_type": act, "target": target, "case_id": "case-7",
 		"approvers": []string{"soc1"}, "roles": []string{"soc_analyst"},
 	})
 	if code != 400 {
-		t.Fatalf("4 olhos (1 aprovador): esperado 400, obtido %d", code)
+		t.Fatalf("approvers declarados: esperado 400, obtido %d", code)
 	}
+	// Etapa 1: cria pending vinculado ao requester.
 	code, appr := e.do(t, "POST", "/api/v1/approvals", soc, map[string]any{
 		"action_type": act, "target": target, "case_id": "case-7",
-		"approvers": []string{"soc1", "legal1"}, "roles": []string{"soc_analyst", "legal_approver"},
 	})
-	if code != 201 {
-		t.Fatalf("aprovação dupla: esperado 201, obtido %d %v", code, appr)
+	if code != 201 || appr["status"] != "pending" || appr["requester_subject"] != "soc1" {
+		t.Fatalf("etapa 1 pending: esperado 201/status=pending, obtido %d %v", code, appr)
 	}
+	// O próprio requester não pode confirmar (403).
+	code, _ = e.do(t, "POST", "/api/v1/approvals/"+appr["id"].(string)+"/confirm", soc, nil)
+	if code != 403 {
+		t.Fatalf("auto-confirmação: esperado 403, obtido %d", code)
+	}
+	// Etapa 2: segunda identidade distinta (legal1, MFA) confirma.
+	code, confirmed := e.do(t, "POST", "/api/v1/approvals/"+appr["id"].(string)+"/confirm", legalRole, nil)
+	if code != 200 || confirmed["status"] != "approved" || confirmed["confirmer_subject"] != "legal1" {
+		t.Fatalf("confirmação 2º aprovador: esperado 200/approved, obtido %d %v", code, confirmed)
+	}
+	appr = confirmed
 	now := time.Now().UnixMilli()
 	code, issued := e.do(t, "POST", "/api/v1/legal/tokens", legalRole, map[string]any{
 		"case_id": "case-7", "jurisdiction": "PT-PT", "techniques": []string{act},
@@ -197,7 +254,7 @@ func TestLegalGateFourEyes(t *testing.T) {
 // TestKillSwitchRevokesAndRollsBack: revoga token e aciona rollback no Core.
 func TestKillSwitchRevokesAndRollsBack(t *testing.T) {
 	e := newEnv(t)
-	e.srv.Store().SetPosture("tenant-a", "auto_contain")
+	_ = e.srv.Store().SetPosture(context.Background(), "tenant-a", "auto_contain")
 	legalRole := e.token(t, "legal1", "tenant-a", auth.RoleLegalApprover, false)
 	now := time.Now().UnixMilli()
 	_, issued := e.do(t, "POST", "/api/v1/legal/tokens", legalRole, map[string]any{
@@ -216,7 +273,10 @@ func TestKillSwitchRevokesAndRollsBack(t *testing.T) {
 	if e.core.rollbacks != 1 || e.core.byCase != "case-9" {
 		t.Fatalf("rollback no Core não acionado: %+v", e.core)
 	}
-	if !e.srv.Store().TokenRevoked(claims["token_id"].(string)) {
+	if !func() bool {
+		r, err := e.srv.Store().TokenRevoked(context.Background(), claims["token_id"].(string))
+		return err == nil && r
+	}() {
 		t.Fatal("token legal continua ativo após kill-switch")
 	}
 }

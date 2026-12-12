@@ -422,6 +422,283 @@ pub fn bundle_to_pdf(bundle: &EvidenceBundle) -> anyhow::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Relatório HTML legível do dossier (Prompt 9) — escapado, sem scripts.
+pub fn bundle_to_html(bundle: &EvidenceBundle) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let sim = if bundle.simulation {
+        "<p><strong>SIMULAÇÃO / dry_run — dossier fictício, NÃO usar como prova.</strong></p>"
+    } else { "" };
+    let mut rows = String::new();
+    for e in &bundle.evidence {
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+            esc(&e.evidence_id), esc(e.kind.as_str()), esc(e.provenance.as_str()),
+            esc(&e.sha256_hex), e.size_bytes
+        ));
+    }
+    let mut timeline = String::new();
+    for ev in &bundle.timeline {
+        let tag = if ev.canary_touch { " <b>[CANARY]</b>" } else { "" };
+        timeline.push_str(&format!("<li>{} — {} — {}{}</li>\n", esc(&timeync::fmt_utc_ms(ev.at_utc_ms)), esc(&ev.label), esc(&ev.detail), tag));
+    }
+    format!(
+        "<!DOCTYPE html><html lang=\"pt\"><head><meta charset=\"utf-8\"><title>Dossier Judicial FCF — {}</title>\
+         <style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:.3em .6em}}</style></head><body>\
+         <h1>FCF — Dossier Judicial (Evidence Bundle)</h1>{sim}\
+         <p><b>Caso:</b> {} | <b>Decisão:</b> {} | <b>Incidente:</b> {}<br><b>Tenant:</b> {} | <b>Alvo:</b> {}<br>\
+         <b>Gerado (UTC):</b> {}<br><b>Trio anti-CGNAT:</b> {}<br><b>Bundle hash (SHA-256):</b> {}<br>\
+         <b>Assinatura Ed25519:</b> {}<br><b>Verificar:</b> {}</p>\
+         <h2>Alerta de preservação (ISP)</h2><pre>{}</pre>\
+         <h2>Cronologia</h2><ul>{timeline}</ul>\
+         <h2>Explicação XAI</h2><p>Rationale: {}<br>Confidence: {:.3} · Rule: {} · Estágio: {}</p>\
+         <h2>Evidências (SHA-256)</h2><table><tr><th>evidence_id</th><th>kind</th><th>provenance</th><th>sha256</th><th>bytes</th></tr>{rows}</table>\
+         <h2>Cadeia de custódia</h2><p>Válida: {} · Verificados: {} · Head: {}</p>\
+         </body></html>",
+        esc(&bundle.forensic_ref),
+        esc(&bundle.forensic_ref), esc(&bundle.decision_id), esc(&bundle.incident_id),
+        esc(&bundle.client_id), esc(&bundle.target),
+        esc(&timeync::fmt_utc_ms(bundle.generated_at_utc_ms)), esc(&bundle.golden_trio),
+        esc(&bundle.bundle_hash_sha256), esc(&bundle.bundle_signature_hex), esc(&bundle.verify_command),
+        esc(&bundle.preservation_alert.text),
+        esc(&bundle.xai.rationale), bundle.xai.confidence, esc(&bundle.xai.matched_rule_id), esc(&bundle.xai.attack_stage),
+        bundle.chain_of_custody.valid, bundle.chain_of_custody.checked, esc(&bundle.chain_of_custody.head_hash),
+    )
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Escreve um `.zip` (STORED, sem compressão) com entradas ordenadas.
+pub fn zip_store(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<Vec<u8>> = Vec::new();
+    for (name, data) in files {
+        let name_b = name.as_bytes();
+        let crc = crc32(data);
+        let offset = out.len() as u32;
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&14u16.to_le_bytes());
+        out.extend_from_slice(&0x0800u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(data);
+        let mut c: Vec<u8> = Vec::new();
+        c.extend_from_slice(b"PK\x01\x02");
+        c.extend_from_slice(&20u16.to_le_bytes());
+        c.extend_from_slice(&14u16.to_le_bytes());
+        c.extend_from_slice(&0x0800u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&crc.to_le_bytes());
+        c.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        c.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        c.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        for _ in 0..5 { c.extend_from_slice(&0u16.to_le_bytes()); }
+        c.extend_from_slice(&0u32.to_le_bytes());
+        c.extend_from_slice(&offset.to_le_bytes());
+        c.extend_from_slice(name_b);
+        central.push(c);
+    }
+    let cd_start = out.len() as u32;
+    let mut cd_size: u32 = 0;
+    for c in &central {
+        out.extend_from_slice(c);
+        cd_size += c.len() as u32;
+    }
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// Lê um `.zip` STORED (local headers) com CRC32 — qualquer incoerência é erro.
+pub fn zip_read(data: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let rd16 = |d: &[u8], p: usize| -> anyhow::Result<u16> {
+        d.get(p..p + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+            .ok_or_else(|| anyhow::anyhow!("ZIP truncado"))
+    };
+    let rd32 = |d: &[u8], p: usize| -> anyhow::Result<u32> {
+        d.get(p..p + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+            .ok_or_else(|| anyhow::anyhow!("ZIP truncado"))
+    };
+    while pos + 4 <= data.len() {
+        if &data[pos..pos + 4] != b"PK\x03\x04" { break; }
+        if pos + 30 > data.len() { anyhow::bail!("ZIP: header local truncado"); }
+        let method = rd16(data, pos + 8)?;
+        if method != 0 { anyhow::bail!("ZIP: método não-stored ({method}) não suportado"); }
+        let crc = rd32(data, pos + 14)?;
+        let size = rd32(data, pos + 18)? as usize;
+        let name_len = rd16(data, pos + 26)? as usize;
+        let extra_len = rd16(data, pos + 28)? as usize;
+        let name_start = pos + 30;
+        let data_start = name_start + name_len + extra_len;
+        if data_start + size > data.len() { anyhow::bail!("ZIP: entrada truncada"); }
+        let name = String::from_utf8_lossy(&data[name_start..name_start + name_len]).into_owned();
+        let bytes = data[data_start..data_start + size].to_vec();
+        if crc32(&bytes) != crc {
+            anyhow::bail!("ZIP: CRC32 diverge na entrada '{name}'");
+        }
+        out.push((name, bytes));
+        pos = data_start + size;
+    }
+    if out.is_empty() { anyhow::bail!("ZIP: nenhuma entrada encontrada"); }
+    Ok(out)
+}
+
+/// Manifesto do Dossier (Prompt 9): sha256 de cada ficheiro, assinado Ed25519.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DossierManifest {
+    pub schema: String,
+    pub client_id: String,
+    pub forensic_ref: String,
+    pub decision_id: String,
+    pub incident_id: String,
+    pub simulation: bool,
+    pub generated_at_utc_ms: i64,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub signer_public_key_hex: String,
+    pub manifest_signature_hex: String,
+}
+
+pub const DOSSIER_SCHEMA: &str = "FCF-DOSSIER/1.0";
+
+fn manifest_hash(m: &DossierManifest) -> String {
+    let probe = serde_json::json!({
+        "schema": m.schema, "client_id": m.client_id, "forensic_ref": m.forensic_ref,
+        "decision_id": m.decision_id, "incident_id": m.incident_id,
+        "simulation": m.simulation, "generated_at_utc_ms": m.generated_at_utc_ms,
+        "files": m.files, "signer_public_key_hex": m.signer_public_key_hex,
+    });
+    sha256_hex(probe.to_string().as_bytes())
+}
+
+/// Entradas do dossier montadas pelo chamador a partir do store.
+pub struct DossierInputs {
+    pub bundle_json: Vec<u8>,
+    pub chain_jsonl: Vec<u8>,
+    pub blobs: Vec<(String, Vec<u8>)>,
+    pub wrapped_keys_jsonl: Vec<u8>,
+    pub access_jsonl: Vec<u8>,
+    pub correlation_json: Vec<u8>,
+}
+
+/// Monta o `.zip` assinado: manifest+assinatura, bundle, chain.jsonl, blobs
+/// cifrados, wrapped_keys, access log, correlação, report.html/pdf, stix.
+pub fn build_dossier_zip(inputs: &DossierInputs, bundle: &EvidenceBundle, signer: &ChainSigner) -> anyhow::Result<Vec<u8>> {
+    let pdf = bundle_to_pdf(bundle)?;
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("bundle.json".into(), inputs.bundle_json.clone()),
+        ("chain.jsonl".into(), inputs.chain_jsonl.clone()),
+        ("wrapped_keys.jsonl".into(), inputs.wrapped_keys_jsonl.clone()),
+        ("chain_of_custody_access.jsonl".into(), inputs.access_jsonl.clone()),
+        ("correlation.json".into(), inputs.correlation_json.clone()),
+        ("report.html".into(), bundle_to_html(bundle).into_bytes()),
+        ("report.pdf".into(), pdf),
+        ("stix.json".into(), serde_json::to_vec_pretty(&bundle_to_stix(bundle))?),
+    ];
+    files.extend(inputs.blobs.iter().cloned());
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut manifest = DossierManifest {
+        schema: DOSSIER_SCHEMA.into(),
+        client_id: bundle.client_id.clone(),
+        forensic_ref: bundle.forensic_ref.clone(),
+        decision_id: bundle.decision_id.clone(),
+        incident_id: bundle.incident_id.clone(),
+        simulation: bundle.simulation,
+        generated_at_utc_ms: timeync::now_utc_ms(),
+        files: files.iter().map(|(n, b)| (n.clone(), sha256_hex(b))).collect(),
+        signer_public_key_hex: signer.verifying_key_hex(),
+        manifest_signature_hex: String::new(),
+    };
+    let h = manifest_hash(&manifest);
+    manifest.manifest_signature_hex = signer.sign(h.as_bytes());
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    let mut all = vec![("manifest.json".to_string(), manifest_bytes)];
+    all.extend(files);
+    Ok(zip_store(&all))
+}
+
+/// Verificação offline do Dossier (`fcf-forensics verify-bundle`):
+/// CRC ZIP → manifest (hashes + assinatura) → bundle → cadeia (incl. RFC 3161).
+pub fn verify_dossier_zip(zip_bytes: &[u8]) -> anyhow::Result<String> {
+    let entries = zip_read(zip_bytes)?;
+    let get = |name: &str| -> anyhow::Result<&Vec<u8>> {
+        entries.iter().find(|(n, _)| n == name).map(|(_, b)| b)
+            .ok_or_else(|| anyhow::anyhow!("dossier: entrada '{name}' ausente"))
+    };
+    let manifest: DossierManifest = serde_json::from_slice(get("manifest.json")?)
+        .map_err(|e| anyhow::anyhow!("manifest.json inválido: {e}"))?;
+    if manifest.schema != DOSSIER_SCHEMA {
+        anyhow::bail!("manifest: schema desconhecido '{}'", manifest.schema);
+    }
+    if !crate::crypto::verify_signature(&manifest.signer_public_key_hex, manifest_hash(&manifest).as_bytes(), &manifest.manifest_signature_hex) {
+        anyhow::bail!("manifest: assinatura Ed25519 inválida — dossier adulterado");
+    }
+    for (name, hash) in &manifest.files {
+        let bytes = get(name).map_err(|_| anyhow::anyhow!("manifest: ficheiro '{name}' listado mas ausente no zip"))?;
+        let got = sha256_hex(bytes);
+        if &got != hash {
+            anyhow::bail!("manifest: sha256 diverge em '{name}' (declarado {hash}, calculado {got}) — 1 byte adulterado");
+        }
+    }
+    for (name, _) in &entries {
+        if name != "manifest.json" && !manifest.files.contains_key(name) {
+            anyhow::bail!("manifest: entrada inesperada '{name}' no dossier");
+        }
+    }
+    let bundle: EvidenceBundle = serde_json::from_slice(get("bundle.json")?)
+        .map_err(|e| anyhow::anyhow!("bundle.json inválido: {e}"))?;
+    let (ok, detail) = verify_bundle(&bundle);
+    if !ok {
+        anyhow::bail!("bundle.json inválido: {detail}");
+    }
+    if bundle.forensic_ref != manifest.forensic_ref || bundle.client_id != manifest.client_id {
+        anyhow::bail!("bundle diverge do manifest (caso/tenant)");
+    }
+    let chain_text = String::from_utf8_lossy(get("chain.jsonl")?).into_owned();
+    let mut records: Vec<crate::chain::ChainRecord> = Vec::new();
+    for line in chain_text.lines() {
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        let rec: crate::chain::ChainRecord = serde_json::from_str(line)
+            .map_err(|e| anyhow::anyhow!("chain.jsonl: linha inválida: {e}"))?;
+        records.push(rec);
+    }
+    let verdict = crate::chain::verify_chain(&records);
+    if !verdict.valid {
+        anyhow::bail!("chain.jsonl inválida: {}", verdict.detail);
+    }
+    Ok(format!(
+        "DOSSIER OK ✓ caso={} tenant={} evidências={} ficheiros={} cadeia={} registos head={}",
+        manifest.forensic_ref, manifest.client_id, bundle.evidence.len(),
+        manifest.files.len(), verdict.checked,
+        &verdict.head_hash[..12.min(verdict.head_hash.len())]
+    ))
+}
+
 /// Verificação independente de um bundle (o que `fcf-forensics verify` faz):
 /// recomputa o hash do conteúdo, verifica a assinatura Ed25519 e confere a
 /// cadeia de custódia declarada. Devolve `(valid, detail)`.

@@ -1,6 +1,7 @@
 # FCF — Feature Flags (shared)
 # RESTRIÇÃO FUNDAMENTAL: monitorização de utilizadores nasce DESATIVADA por predefinição.
 version: "1"
+edition: "standard_b2b"   # standard_b2b | enterprise_defense | authorized_gov
 
 # ---------------------------------------------------------------------------
 # Monitoring de utilizadores (UEBA, DLP, análise comportamental)
@@ -76,3 +77,14 @@ audit:
 reversibility:
   rollback_on_error: true
   max_rollback_steps: 5
+
+# ---------------------------------------------------------------------------
+# Assistente de voz SOC (Prompt 13) — Push-to-Talk apenas, NUNCA contínuo.
+# Desligado por defeito (INV-1, opt-in). Voz nunca executa ações críticas:
+# só consultas de leitura, navegação e drafts com confirmação manual.
+# ---------------------------------------------------------------------------
+voice_assistant:
+  enabled: false                    # opt-in explícito por tenant
+  tts_alerts_enabled: false         # alertas falados automáticos (opt-in)
+  push_to_talk_only: true           # sem escuta contínua em background
+  stt_provider: ""                  # ex.: "whisper-local" self-hosted (allowlist)

@@ -4,6 +4,7 @@
  * os fluxos (timeline, XAI, ledger, forensics) sem ligar à API real.
  */
 import type {
+  AgentInfo,
   AuditEntry,
   Canary,
   ChainVerifyResult,
@@ -149,3 +150,25 @@ export const SIM_POLICY_PLAN: PolicyPlan = {
 }
 
 export const SIM_PROTECTED = ['dc01', 'erp-financeiro', '10.0.0.10']
+
+/** Agentes de SIMULAÇÃO (inventário inventado apenas para o ecrã Agentes). */
+export const SIM_AGENTS: AgentInfo[] = [
+  {
+    agent_id: 'agent-sim-01', client_id: 'simulation-tenant', os: 'linux', version: '0.1.0-sim',
+    status: 'online',
+    sensors: { ueba: 'enabled', dlp: 'disabled', network_traffic: 'enabled', deception: 'enabled' },
+    last_seen_ms: now - 5_000, registered_at_ms: now - 86400000, policy_revision: 7,
+  },
+  {
+    agent_id: 'agent-sim-02', client_id: 'simulation-tenant', os: 'windows', version: '0.1.0-sim',
+    status: 'degraded',
+    sensors: { ueba: 'blocked_consent', dlp: 'enabled', network_traffic: 'disabled', deception: 'disabled' },
+    last_seen_ms: now - 42 * min, registered_at_ms: now - 43200000, policy_revision: 5,
+  },
+  {
+    agent_id: 'agent-sim-03', client_id: 'simulation-tenant', os: 'linux', version: '0.1.0-sim',
+    status: 'offline',
+    sensors: { ueba: 'disabled', dlp: 'disabled', network_traffic: 'disabled', deception: 'disabled' },
+    last_seen_ms: now - 3 * 86400000, registered_at_ms: now - 2 * 86400000, policy_revision: 3,
+  },
+]

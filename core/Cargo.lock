@@ -423,6 +423,7 @@ dependencies = [
  "log",
  "parking_lot",
  "prost 0.12.6",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml",

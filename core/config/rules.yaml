@@ -1,0 +1,289 @@
+# FCF — Motor de regras dinâmico (Prompt 7)
+# Carregado por: FCF_RULES_PATH (hot-reload) ou builtin (include_str!).
+# Schema: ver core/src/rules.rs. Validação estrita: ids únicos,
+# confidence em (0,1], weight>0, CIDR/regex válidos.
+version: "1"
+rules:
+  - id: rule-critical-severity
+    match: { min_severity: critical }
+    ttps: []
+    attack_stage: ""
+    confidence: 0.95
+    weight: 1.0
+  - id: rule-dlp-violation
+    match: { kind: dlp_violation, min_severity: warning }
+    ttps: ["T1048", "TA0010"]
+    attack_stage: exfiltration
+    confidence: 0.80
+    weight: 0.8
+  - id: mimikatz-sekurlsa
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { contains: sekurlsa }
+    ttps: ["T1003.001"]
+    attack_stage: credential-access
+    confidence: 0.95
+    weight: 1.0
+  - id: mimikatz-lsass
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { regex: "(?i)(lsass|mimikatz|credential.*dump)" }
+    ttps: ["T1003.001"]
+    attack_stage: credential-access
+    confidence: 0.90
+    weight: 1.0
+  - id: cred-dump-tools
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      attributes:
+        process: { regex: "(?i)(gsecdump|wce\\.exe|pwdump|hashcat|john)" }
+    ttps: ["T1003.002"]
+    attack_stage: credential-access
+    confidence: 0.88
+    weight: 1.0
+  - id: brute-force-auth
+    match:
+      kind: ueba_behavioral_event
+      min_severity: warning
+      payload: { contains: brute }
+    ttps: ["T1110.001"]
+    attack_stage: credential-access
+    confidence: 0.85
+    weight: 1.0
+  - id: password-spray
+    match:
+      kind: ueba_behavioral_event
+      min_severity: warning
+      payload: { contains: "password spray" }
+    ttps: ["T1110.003"]
+    attack_stage: credential-access
+    confidence: 0.85
+    weight: 1.0
+  - id: failed-logon-burst
+    match:
+      kind: ueba_behavioral_event
+      min_severity: warning
+      payload: { contains: "failed logon" }
+    ttps: ["T1110.001"]
+    attack_stage: credential-access
+    confidence: 0.75
+    weight: 1.0
+  - id: encoded-powershell
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { regex: "(?i)(powershell.*-enc|frombase64string)" }
+    ttps: ["T1059.001"]
+    attack_stage: execution
+    confidence: 0.90
+    weight: 1.0
+  - id: curl-pipe-shell
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { regex: "(?i)(curl|wget).*\\|\\s*(sh|bash)" }
+    ttps: ["T1059.004"]
+    attack_stage: execution
+    confidence: 0.95
+    weight: 1.0
+  - id: temp-dir-exec
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { regex: "(?i)(/tmp/|%temp%|appdata.*\\\\temp)" }
+    ttps: ["T1204.002"]
+    attack_stage: execution
+    confidence: 0.70
+    weight: 1.0
+  - id: reverse-shell-netcat
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { regex: "(?i)(nc\\s+-e|ncat.*-e|bash\\s+-i.*>/dev/tcp|reverse.?shell)" }
+    ttps: ["T1095"]
+    attack_stage: command-and-control
+    confidence: 0.95
+    weight: 1.0
+  - id: suspicious-new-process-tree
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      attributes:
+        process: { regex: "(?i)(powershell|cmd\\.exe|wscript|cscript)" }
+        parent: { regex: "(?i)(winword|excel|outlook|chrome|firefox)" }
+    ttps: ["T1204.002"]
+    attack_stage: execution
+    confidence: 0.80
+    weight: 1.0
+  - id: lateral-psexec
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { contains: psexec }
+    ttps: ["T1021.002"]
+    attack_stage: lateral-movement
+    confidence: 0.90
+    weight: 1.0
+  - id: lateral-pass-the-hash
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { contains: "pass-the-hash" }
+    ttps: ["T1550.002"]
+    attack_stage: lateral-movement
+    confidence: 0.90
+    weight: 1.0
+  - id: lateral-rdp-smb
+    match:
+      kind: network_traffic
+      min_severity: warning
+      dst_port: [3389, 445]
+      payload: { contains: lateral }
+    ttps: ["T1021.001", "T1021.002"]
+    attack_stage: lateral-movement
+    confidence: 0.80
+    weight: 1.0
+  - id: c2-beaconing
+    match:
+      kind: network_traffic
+      min_severity: warning
+      payload: { contains: beacon }
+    ttps: ["T1071", "TA0011"]
+    attack_stage: command-and-control
+    confidence: 0.85
+    weight: 1.0
+  - id: c2-known-bad-port
+    match:
+      kind: network_traffic
+      min_severity: warning
+      dst_port: [4444, 1337, 31337, 6667]
+    ttps: ["T1071"]
+    attack_stage: command-and-control
+    confidence: 0.70
+    weight: 1.0
+  - id: c2-rare-dst-port
+    match:
+      kind: network_traffic
+      min_severity: warning
+      dst_port: [8443, 8080, 9999]
+      payload: { regex: "(?i)(beacon|callback|check-in)" }
+    ttps: ["T1071.001"]
+    attack_stage: command-and-control
+    confidence: 0.65
+    weight: 1.0
+  - id: dns-exfiltration
+    match:
+      kind: network_traffic
+      min_severity: warning
+      attributes:
+        protocol: { equals: udp }
+      payload: { regex: "(?i)(dns.*tunnel|iodine|dnscat|long.*subdomain)" }
+    ttps: ["T1048.003"]
+    attack_stage: exfiltration
+    confidence: 0.88
+    weight: 1.0
+
+  - id: https-exfiltration
+    match:
+      kind: dlp_violation
+      min_severity: warning
+      payload: { regex: "(?i)(exfiltr|upload.*external|data.*egress)" }
+    ttps: ["T1048"]
+    attack_stage: exfiltration
+    confidence: 0.85
+    weight: 1.0
+  - id: large-egress-transfer
+    match:
+      kind: dlp_violation
+      min_severity: warning
+      payload: { regex: "(?i)(large transfer|bytes_out)" }
+    ttps: ["T1048"]
+    attack_stage: exfiltration
+    confidence: 0.75
+    weight: 1.0
+  - id: ransomware-burst
+    match:
+      kind: file_change
+      min_severity: warning
+      payload: { contains: ransomware }
+    ttps: ["T1486", "TA0040"]
+    attack_stage: impact
+    confidence: 0.97
+    weight: 1.0
+  - id: mass-file-encryption
+    match:
+      kind: file_change
+      min_severity: warning
+      payload: { regex: "(?i)(encrypt.*burst|mass.*rename)" }
+    ttps: ["T1486"]
+    attack_stage: impact
+    confidence: 0.90
+    weight: 1.0
+  - id: shadow-copy-delete
+    match:
+      kind: process_anomaly
+      min_severity: warning
+      payload: { contains: vssadmin }
+    ttps: ["T1490"]
+    attack_stage: impact
+    confidence: 0.92
+    weight: 1.0
+  - id: port-scan
+    match:
+      kind: network_traffic
+      min_severity: warning
+      payload: { regex: "(?i)(port.?scan|syn.?scan)" }
+    ttps: ["T1046", "TA0043"]
+    attack_stage: reconnaissance
+    confidence: 0.80
+    weight: 1.0
+  - id: network-discovery
+    match:
+      kind: network_traffic
+      min_severity: warning
+      payload: { regex: "(?i)(host discovery|network sweep|ping sweep)" }
+    ttps: ["T1018"]
+    attack_stage: reconnaissance
+    confidence: 0.70
+    weight: 1.0
+  - id: canary-touch
+    match:
+      kind: canary_hit
+      min_severity: warning
+      canary: true
+    ttps: ["T1189", "TA0001"]
+    attack_stage: initial-access
+    confidence: 0.98
+    weight: 1.0
+  - id: any-canary-id
+    match:
+      canary: true
+      min_severity: warning
+    ttps: ["T1189"]
+    attack_stage: initial-access
+    confidence: 0.90
+    weight: 1.0
+  - id: ti-known-malicious
+    match:
+      kind: anomaly
+      min_severity: warning
+      attributes:
+        ti_reputation: { equals: malicious }
+    ttps: ["T1071"]
+    attack_stage: command-and-control
+    confidence: 0.90
+    weight: 1.0
+  - id: correlated-kill-chain
+    match:
+      kind: anomaly
+      min_severity: warning
+      attributes:
+        chain_stages: { regex: "(?i)(c2_beaconing|exfiltration)" }
+    ttps: ["TA0011", "TA0010"]
+    attack_stage: command-and-control
+    confidence: 0.85
+    weight: 1.0
+

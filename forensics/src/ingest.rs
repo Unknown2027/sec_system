@@ -30,7 +30,7 @@ pub struct IngestRequest {
 /// Serviço de ingestão (partilha store + chaves + signatário).
 pub struct IngestService {
     pub store: ForensicStore,
-    pub keys: KeyProvider,
+    pub keys: Box<dyn KeyProvider>,
     pub signer: ChainSigner,
 }
 
@@ -38,7 +38,7 @@ impl IngestService {
     pub fn open(store_root: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
         Ok(Self {
             store: ForensicStore::open(store_root)?,
-            keys: KeyProvider::from_env(),
+            keys: crypto::key_provider_from_env()?,
             signer: ChainSigner::from_env(),
         })
     }
@@ -68,18 +68,35 @@ impl IngestService {
         // 2) Hashes no instante da ingestão (artefacto bruto, sem alteração).
         let sha256 = crypto::sha256_hex(&req.artifact);
         let sha512 = crypto::sha512_hex(&req.artifact);
+        // 2b) Certificação P5: hash externo declarado (agente/pipeline) tem
+        // de conferir com o hash calculado — divergência = adulteração ou
+        // artefacto trocado; recusar ANTES de persistir (fail-closed).
+        let declared = req.evidence_hash_sha256.trim().to_ascii_lowercase();
+        if !declared.is_empty() && declared != sha256 {
+            anyhow::bail!(
+                "invariante legal violada: evidence_hash_sha256 declarado diverge do artefacto (declarado {declared}, calculado {sha256}) — recusado"
+            );
+        }
 
         // 3) Identidade + carimbo temporal (UTC-ms + estado NTP, INV-F2).
         let evidence_id = format!("evidence:{}", uuid::Uuid::new_v4());
         let ts = timeync::now_utc_ms();
         let sync = TimeSyncStatus::now();
+        // INV-F2 (Prompt 9): drift SNTP medido acima do limite invalida a
+        // ingestão — relógio não-fiável não pode selar prova. Nada persistido.
+        if sync.drift_exceeded() {
+            anyhow::bail!(
+                "invariante temporal violada (INV-F2): {} — ingestão recusada",
+                sync.detail
+            );
+        }
 
         // 4) Cifra em repouso (envelope BYOK) — AAD vincula ao item.
         let aad = format!(
             "fcf-forensics|{}|{}|{}|{}",
             req.client_id, evidence_id, req.decision_id, req.incident_id
         );
-        let sealed = crypto::seal_blob(&self.keys, &req.client_id, &req.artifact, aad.as_bytes())?;
+        let sealed = crypto::seal_blob(self.keys.as_ref(), &req.client_id, &req.artifact, aad.as_bytes())?;
 
         // 5) Blob WORM (write-once) + DEK embrulhada persistida.
         self.store
@@ -114,10 +131,16 @@ impl IngestService {
         };
         self.store.append_item(&item)?;
 
-        // 7) Ledger encadeado + assinado (Ed25519).
+        // 7) Ledger encadeado + assinado (Ed25519) + carimbo RFC 3161 quando
+        // FCF_TSA_URL configurada (Prompt 9). Falha da TSA ⇒ fail-closed:
+        // sem token verificável a prova não entra no ledger.
         let (seq, prev) = self.store.next_link(&req.client_id);
         let mut record = chain::build_record(&item, seq, &prev);
         chain::sign_record(&mut record, &self.signer);
+        if !crate::tsa::tsa_url().is_empty() {
+            record.rfc3161_token = crate::tsa::timestamp_entry(&record.entry_hash, None)
+                .map_err(|e| anyhow::anyhow!("carimbo RFC 3161 falhou (TSA configurada): {e}"))?;
+        }
         self.store.append_chain(&record)?;
 
         // 8) Caso forense (abre com este item selado).
@@ -172,7 +195,7 @@ impl IngestService {
             at_utc_ms: timeync::now_utc_ms(),
         })?;
         let plain = crypto::open_blob(
-            &self.keys,
+            self.keys.as_ref(),
             client_id,
             &item.encryption_nonce_b64,
             &wk.wrapped_dek_hex,

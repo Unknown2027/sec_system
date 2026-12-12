@@ -4,10 +4,14 @@
  * O client_id NUNCA é forçado: a API deriva o tenant do JWT.
  */
 import type {
-  ActionResult, Approval, AuditResponse, AutomationLevel, CanariesResponse, Canary,
-  EvidenceBundle, FeatureFlags, ForensicCasesResponse, ChainVerifyResult, KillSwitchResult,
-  LegalTokenIssued, OptIn, OptInsResponse, OptInModule, PendingActionsResponse,
-  PolicyEvaluateRequest, PolicyPlan, Posture, ProtectedAssetsResponse,
+  ActionResult, AgentsResponse, Approval, AuditResponse, AutomationLevel, CanariesResponse, Canary,
+  EvidenceBundle, FeatureFlags, ForensicCasesResponse, ChainVerifyResult, Incident, IncidentDetail,
+  IncidentFilters, IncidentsResponse, KillSwitchResult, LegalTokenIssued, OptIn, OptInsResponse,
+  OptInModule, PendingActionsResponse, PendingApprovalsResponse, PolicyEvaluateRequest, PolicyPlan,
+  Posture, ProtectedAssetsResponse, Role, SessionInfo, User, UsersResponse, VoiceCommandResponse,
+  IntegrationConnector, IntegrationInput, IntegrationTestResult, IntegrationsResponse,
+  DeliveriesResponse, DeadLettersResponse,
+  Edition, ExecutiveReport, LicenseModule, OnboardResult, PlanCode, TenantPlan, TenantView,
 } from './types'
 
 export class ApiError extends Error {
@@ -21,12 +25,29 @@ export class ApiError extends Error {
 
 const BASE: string = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
 
+/**
+ * Identidade da sessão. token="" = sessão por cookie (modo real): o JWT do
+ * IdP é trocado uma vez por POST /api/v1/auth/session e NUNCA é guardado
+ * (nem em memória persistente nem em localStorage). csrfToken vem do cookie
+ * fcf_csrf (double-submit, header X-CSRF-Token nas mutações).
+ */
 export interface SessionIdentity {
   token: string
   subject: string
   clientId: string
   role: string
   mfa: boolean
+  csrfToken?: string
+}
+
+function csrfFromCookie(): string {
+  if (typeof document === 'undefined') return ''
+  const m = document.cookie.match(/(?:^|;\s*)fcf_csrf=([^;]*)/)
+  return m?.[1] ? decodeURIComponent(m[1]) : ''
+}
+
+function isMutatingMethod(m: string): boolean {
+  return m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE'
 }
 
 async function request<T>(
@@ -34,7 +55,16 @@ async function request<T>(
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (session?.token) headers.Authorization = `Bearer ${session.token}`
-  const init: RequestInit = { method, headers }
+  if (isMutatingMethod(method)) {
+    const csrf = session?.csrfToken || csrfFromCookie()
+    if (csrf) headers['X-CSRF-Token'] = csrf
+  }
+  const init: RequestInit = {
+    method,
+    headers,
+    // Enviar cookies HttpOnly de sessão (mesma origem / CORS credentials).
+    credentials: 'include',
+  }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
     init.body = JSON.stringify(body)
@@ -81,8 +111,32 @@ export function sessionFromToken(token: string): SessionIdentity {
   return { token: token.trim(), subject: sub, clientId, role, mfa: claims.mfa === true }
 }
 
+/** Constrói a identidade local a partir da resposta verificada do servidor. */
+export function identityFromSession(info: SessionInfo): SessionIdentity {
+  return {
+    token: '',
+    subject: info.subject,
+    clientId: info.client_id,
+    role: info.role,
+    mfa: info.mfa === true,
+    csrfToken: info.csrf_token || csrfFromCookie(),
+  }
+}
+
+const enc0 = encodeURIComponent
+
 export const api = {
   health: (s: SessionIdentity | null) => request<{ status: string }>(s, 'GET', '/healthz'),
+  /** Troca o JWT do IdP (obtido via SSO) por sessão cookie HttpOnly+CSRF. */
+  createSession: (accessToken: string) =>
+    request<SessionInfo>(null, 'POST', '/api/v1/auth/session', { access_token: accessToken }),
+  getSession: (s: SessionIdentity | null) => request<SessionInfo>(s, 'GET', '/api/v1/auth/session'),
+  deleteSession: (s: SessionIdentity | null) => request<{ status: string }>(s, 'DELETE', '/api/v1/auth/session'),
+  listUsers: (s: SessionIdentity) => request<UsersResponse>(s, 'GET', '/api/v1/users'),
+  upsertUser: (s: SessionIdentity, body: { sub: string; role: Role; mfa: boolean }) =>
+    request<User>(s, 'PUT', '/api/v1/users', body),
+  deleteUser: (s: SessionIdentity, sub: string) =>
+    request<{ removed: boolean; sub: string }>(s, 'DELETE', `/api/v1/users?sub=${enc0(sub)}`),
   getPosture: (s: SessionIdentity) => request<Posture>(s, 'GET', '/api/v1/posture'),
   putPosture: (s: SessionIdentity, level: AutomationLevel) =>
     request<Posture>(s, 'PUT', '/api/v1/posture', { automation_level: level }),
@@ -107,10 +161,17 @@ export const api = {
     request<{ status: string }>(s, 'DELETE', `/api/v1/canaries/${enc(id)}`),
   evaluatePolicy: (s: SessionIdentity, body: PolicyEvaluateRequest) =>
     request<PolicyPlan>(s, 'POST', '/api/v1/policy/evaluate', body),
+  /** Etapa 1 do 4-olhos: cria pedido pending (sem approvers/roles declarados). */
   createApproval: (
     s: SessionIdentity,
-    body: { action_type: string; target: string; case_id?: string; approvers: string[]; roles: string[] },
+    body: { action_type: string; target: string; case_id?: string },
   ) => request<Approval>(s, 'POST', '/api/v1/approvals', body),
+  /** Fila de pendentes para o 2.º aprovador. */
+  pendingApprovals: (s: SessionIdentity) =>
+    request<PendingApprovalsResponse>(s, 'GET', '/api/v1/approvals'),
+  /** Etapa 2: confirmação por 2.ª identidade autenticada distinta (MFA). */
+  confirmApproval: (s: SessionIdentity, id: string) =>
+    request<Approval>(s, 'POST', `/api/v1/approvals/${enc0(id)}/confirm`),
   issueLegalToken: (
     s: SessionIdentity,
     body: {
@@ -139,4 +200,85 @@ export const api = {
   exportBundle: (s: SessionIdentity, reason: string) =>
     request<EvidenceBundle>(s, 'POST', '/api/v1/forensics/export', { reason }),
   audit: (s: SessionIdentity) => request<AuditResponse>(s, 'GET', '/api/v1/audit'),
+  /** Prompt 3: inventário de agentes registados no Core (tenant da sessão). */
+  listAgents: (s: SessionIdentity) => request<AgentsResponse>(s, 'GET', '/api/v1/agents'),
+  /** Prompt 4: feed real de incidentes (filtros + paginação). */
+  listIncidents: (s: SessionIdentity, f: IncidentFilters = {}) => {
+    const qs = new URLSearchParams()
+    if (f.severity !== undefined) qs.set('severity', String(f.severity))
+    if (f.stage) qs.set('stage', f.stage)
+    if (f.status) qs.set('status', f.status)
+    if (f.since !== undefined) qs.set('since', String(f.since))
+    if (f.until !== undefined) qs.set('until', String(f.until))
+    if (f.limit !== undefined) qs.set('limit', String(f.limit))
+    if (f.offset !== undefined) qs.set('offset', String(f.offset))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return request<IncidentsResponse>(s, 'GET', `/api/v1/incidents${suffix}`)
+  },
+  incident: (s: SessionIdentity, id: string) =>
+    request<IncidentDetail>(s, 'GET', `/api/v1/incidents/${enc(id)}`),
+  /** Triagem SOC (audit obrigatório no servidor). */
+  patchIncidentStatus: (s: SessionIdentity, id: string, status: string) =>
+    request<{ incident: Incident }>(s, 'PATCH', `/api/v1/incidents/${enc(id)}/status`, { status }),
+  /** Prompt 13: comando de voz (só leitura/draft — nunca executa). */
+  voiceCommand: (s: SessionIdentity, transcript: string, lang?: string) =>
+    request<VoiceCommandResponse>(s, 'POST', '/api/v1/assistant/voice-command', { transcript, lang }),
+  /** Prompt 10: integrações SIEM/SOAR/webhooks/alertas (admin-only no servidor). */
+  listIntegrations: (s: SessionIdentity) => request<IntegrationsResponse>(s, 'GET', '/api/v1/integrations'),
+  createIntegration: (s: SessionIdentity, body: IntegrationInput) =>
+    request<IntegrationConnector>(s, 'POST', '/api/v1/integrations', body),
+  updateIntegration: (s: SessionIdentity, id: string, body: IntegrationInput) =>
+    request<IntegrationConnector>(s, 'PUT', `/api/v1/integrations/${enc(id)}`, body),
+  deleteIntegration: (s: SessionIdentity, id: string) =>
+    request<{ status: string }>(s, 'DELETE', `/api/v1/integrations/${enc(id)}`),
+  testIntegration: (s: SessionIdentity, id: string) =>
+    request<IntegrationTestResult>(s, 'POST', `/api/v1/integrations/${enc(id)}/test`),
+  /** Prompt 12: onboarding comercial (admin+MFA operador; provisionamento opt-in no servidor). */
+  createTenant: (s: SessionIdentity, body: {
+    client_id: string; name?: string; plan_code?: PlanCode | string
+    edition?: Edition | string; admin_subject?: string; core_endpoint?: string
+  }) => request<OnboardResult>(s, 'POST', '/api/v1/tenants', body),
+  getTenant: (s: SessionIdentity, clientId: string) =>
+    request<TenantView>(s, 'GET', `/api/v1/tenants/${enc0(clientId)}`),
+  getTenantPlan: (s: SessionIdentity, clientId: string) =>
+    request<{ client_id: string; plan: TenantPlan; enforced: boolean }>(s, 'GET', `/api/v1/tenants/${enc0(clientId)}/plan`),
+  putTenantPlan: (s: SessionIdentity, clientId: string, body: {
+    plan_code?: PlanCode | string; modules?: LicenseModule[] | string[]
+    max_active_agents?: number; audit_retention_days?: number
+    forensics_retention_days?: number; expires_at_ms?: number
+  }) => request<TenantPlan>(s, 'PUT', `/api/v1/tenants/${enc0(clientId)}/plan`, body),
+  issueLicense: (s: SessionIdentity, clientId: string, body: { ttl_seconds?: number; expires_at_ms?: number } = {}) =>
+    request<{ token: string; claims: Record<string, unknown> }>(s, 'POST', `/api/v1/tenants/${enc0(clientId)}/license`, body),
+  /** Prompt 12: relatório executivo (JSON). HTML via downloadReportHtml. */
+  executiveReport: (s: SessionIdentity) => request<ExecutiveReport>(s, 'GET', '/api/v1/reports/executive'),
+  /** Descarrega o HTML standalone do relatório (imprimível em PDF no browser). */
+  downloadReportHtml: async (s: SessionIdentity): Promise<string> => {
+    const headers: Record<string, string> = { Accept: 'text/html' }
+    if (s.token) headers.Authorization = `Bearer ${s.token}`
+    const csrf = s.csrfToken || csrfFromCookie()
+    if (csrf) headers['X-CSRF-Token'] = csrf
+    const res = await fetch(`${BASE}/api/v1/reports/executive?format=html`, {
+      method: 'GET', headers, credentials: 'include',
+    })
+    if (!res.ok) throw new ApiError(res.status, `relatório HTML: HTTP ${res.status}`)
+    return res.text()
+  },
+  listDeliveries: (s: SessionIdentity) => request<DeliveriesResponse>(s, 'GET', '/api/v1/integrations/deliveries'),
+  deadLetters: (s: SessionIdentity) => request<DeadLettersResponse>(s, 'GET', '/api/v1/integrations/dead-letters'),
+  /** Prompt 13: fallback de áudio (MediaRecorder) quando não há SpeechRecognition. */
+  voiceAudioCommand: (s: SessionIdentity, audioB64: string, lang?: string) =>
+    request<VoiceCommandResponse>(s, 'POST', '/api/v1/assistant/voice-command', { transcript: '', audio_b64: audioB64, lang }),
+  /** Prompt 4: stream SSE autenticado (cookie de sessão; sem JWT no browser). */
+  streamIncidents: (onIncident: (inc: Incident) => void, onError?: (e: Event) => void) => {
+    const es = new EventSource(`${BASE}/api/v1/stream`, { withCredentials: true })
+    es.addEventListener('incident', (e: Event) => {
+      try {
+        onIncident(JSON.parse((e as MessageEvent<string>).data) as Incident)
+      } catch {
+        /* frame malformado: ignorar (o cliente reconcilia via GET) */
+      }
+    })
+    if (onError) es.onerror = onError
+    return es
+  },
 }

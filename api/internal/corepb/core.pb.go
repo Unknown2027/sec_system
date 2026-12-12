@@ -467,14 +467,18 @@ func (x *ContainmentActionRequest) GetClientId() string {
 type ActionPlanResult struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	ActionId          string                 `protobuf:"bytes,1,opt,name=action_id,json=actionId,proto3" json:"action_id,omitempty"`                            // UUID da ação registada
-	Status            string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`                                                // "dry_run_recorded" | "rejected"
+	Status            string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`                                                // "dry_run_recorded" | "queued_for_agent" | "rejected"
 	DecisionLogRef    string                 `protobuf:"bytes,3,opt,name=decision_log_ref,json=decisionLogRef,proto3" json:"decision_log_ref,omitempty"`        // referência ao log de decisão
 	Reversible        bool                   `protobuf:"varint,4,opt,name=reversible,proto3" json:"reversible,omitempty"`                                       // true: existe plano de reversibilidade
 	ReversibilityPlan string                 `protobuf:"bytes,5,opt,name=reversibility_plan,json=reversibilityPlan,proto3" json:"reversibility_plan,omitempty"` // resumo dos passos de rollback
 	ClientId          string                 `protobuf:"bytes,6,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`                            // tenant dono da ação (multitenancy)
 	ForensicRef       string                 `protobuf:"bytes,7,opt,name=forensic_ref,json=forensicRef,proto3" json:"forensic_ref,omitempty"`                   // ref. do pedido forensics (só capture_forensic_snapshot)
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// --- Prompt 5: execução real auditável ---
+	DryRun        bool  `protobuf:"varint,8,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`                   // true = só registo; false = ordem real enfileirada (auto_contain)
+	TtlSeconds    int64 `protobuf:"varint,9,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`       // TTL efetivo aplicado à ordem (0 = sem TTL explícito)
+	ExpiresAtMs   int64 `protobuf:"varint,10,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"` // epoch ms em que a atuação expira (rollback automático no agente)
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ActionPlanResult) Reset() {
@@ -554,6 +558,27 @@ func (x *ActionPlanResult) GetForensicRef() string {
 		return x.ForensicRef
 	}
 	return ""
+}
+
+func (x *ActionPlanResult) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
+}
+
+func (x *ActionPlanResult) GetTtlSeconds() int64 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
+func (x *ActionPlanResult) GetExpiresAtMs() int64 {
+	if x != nil {
+		return x.ExpiresAtMs
+	}
+	return 0
 }
 
 // Pedido de kill-switch/rollback. Exatamente um seletor deve vir preenchido:
@@ -702,6 +727,945 @@ func (x *RollbackResult) GetActionIds() []string {
 	return nil
 }
 
+// Opt-in de um módulo de monitorização (UEBA/DLP/tráfego de rede).
+// INV-1: sem consent_record_ref válido, enabled é ignorado (fail-closed).
+type OptInPolicy struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Enabled          bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	ConsentRecordRef string                 `protobuf:"bytes,2,opt,name=consent_record_ref,json=consentRecordRef,proto3" json:"consent_record_ref,omitempty"` // "" / "null" = sem consentimento registrado
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *OptInPolicy) Reset() {
+	*x = OptInPolicy{}
+	mi := &file_core_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OptInPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OptInPolicy) ProtoMessage() {}
+
+func (x *OptInPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OptInPolicy.ProtoReflect.Descriptor instead.
+func (*OptInPolicy) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *OptInPolicy) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *OptInPolicy) GetConsentRecordRef() string {
+	if x != nil {
+		return x.ConsentRecordRef
+	}
+	return ""
+}
+
+// Canary/deception configurado no Control Plane para o tenant.
+type CanaryPolicy struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`     // "canary_file" | "canary_token" | "honeypot" | "tarpit_port" | ...
+	Target        string                 `protobuf:"bytes,3,opt,name=target,proto3" json:"target,omitempty"` // caminho de ficheiro, token ou host:porta
+	Active        bool                   `protobuf:"varint,4,opt,name=active,proto3" json:"active,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CanaryPolicy) Reset() {
+	*x = CanaryPolicy{}
+	mi := &file_core_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CanaryPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CanaryPolicy) ProtoMessage() {}
+
+func (x *CanaryPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CanaryPolicy.ProtoReflect.Descriptor instead.
+func (*CanaryPolicy) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CanaryPolicy) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *CanaryPolicy) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *CanaryPolicy) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *CanaryPolicy) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+// Flags de Cyber Deception do tenant (INV-5: tudo false por omissão).
+type DeceptionPolicy struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Enabled       bool                   `protobuf:"varint,1,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Honeypots     bool                   `protobuf:"varint,2,opt,name=honeypots,proto3" json:"honeypots,omitempty"`
+	CanaryTokens  bool                   `protobuf:"varint,3,opt,name=canary_tokens,json=canaryTokens,proto3" json:"canary_tokens,omitempty"`
+	Tarpit        bool                   `protobuf:"varint,4,opt,name=tarpit,proto3" json:"tarpit,omitempty"`
+	TarpitPorts   []uint32               `protobuf:"varint,5,rep,packed,name=tarpit_ports,json=tarpitPorts,proto3" json:"tarpit_ports,omitempty"` // portas armadilhadas derivadas dos canaries tarpit_port
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeceptionPolicy) Reset() {
+	*x = DeceptionPolicy{}
+	mi := &file_core_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeceptionPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeceptionPolicy) ProtoMessage() {}
+
+func (x *DeceptionPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeceptionPolicy.ProtoReflect.Descriptor instead.
+func (*DeceptionPolicy) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *DeceptionPolicy) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *DeceptionPolicy) GetHoneypots() bool {
+	if x != nil {
+		return x.Honeypots
+	}
+	return false
+}
+
+func (x *DeceptionPolicy) GetCanaryTokens() bool {
+	if x != nil {
+		return x.CanaryTokens
+	}
+	return false
+}
+
+func (x *DeceptionPolicy) GetTarpit() bool {
+	if x != nil {
+		return x.Tarpit
+	}
+	return false
+}
+
+func (x *DeceptionPolicy) GetTarpitPorts() []uint32 {
+	if x != nil {
+		return x.TarpitPorts
+	}
+	return nil
+}
+
+// Snapshot completo e versionado da política de um tenant.
+type TenantPolicy struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ClientId        string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	AutomationLevel string                 `protobuf:"bytes,2,opt,name=automation_level,json=automationLevel,proto3" json:"automation_level,omitempty"` // "observe" | "dry_run" | "auto_contain"
+	Ueba            *OptInPolicy           `protobuf:"bytes,3,opt,name=ueba,proto3" json:"ueba,omitempty"`
+	Dlp             *OptInPolicy           `protobuf:"bytes,4,opt,name=dlp,proto3" json:"dlp,omitempty"`
+	NetworkTraffic  *OptInPolicy           `protobuf:"bytes,5,opt,name=network_traffic,json=networkTraffic,proto3" json:"network_traffic,omitempty"`
+	ProtectedAssets []string               `protobuf:"bytes,6,rep,name=protected_assets,json=protectedAssets,proto3" json:"protected_assets,omitempty"`
+	Canaries        []*CanaryPolicy        `protobuf:"bytes,7,rep,name=canaries,proto3" json:"canaries,omitempty"`
+	Deception       *DeceptionPolicy       `protobuf:"bytes,8,opt,name=deception,proto3" json:"deception,omitempty"`
+	Revision        uint64                 `protobuf:"varint,9,opt,name=revision,proto3" json:"revision,omitempty"` // revisão monotônica atribuída/persistida pelo Core
+	UpdatedAtMs     int64                  `protobuf:"varint,10,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *TenantPolicy) Reset() {
+	*x = TenantPolicy{}
+	mi := &file_core_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TenantPolicy) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TenantPolicy) ProtoMessage() {}
+
+func (x *TenantPolicy) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TenantPolicy.ProtoReflect.Descriptor instead.
+func (*TenantPolicy) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *TenantPolicy) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *TenantPolicy) GetAutomationLevel() string {
+	if x != nil {
+		return x.AutomationLevel
+	}
+	return ""
+}
+
+func (x *TenantPolicy) GetUeba() *OptInPolicy {
+	if x != nil {
+		return x.Ueba
+	}
+	return nil
+}
+
+func (x *TenantPolicy) GetDlp() *OptInPolicy {
+	if x != nil {
+		return x.Dlp
+	}
+	return nil
+}
+
+func (x *TenantPolicy) GetNetworkTraffic() *OptInPolicy {
+	if x != nil {
+		return x.NetworkTraffic
+	}
+	return nil
+}
+
+func (x *TenantPolicy) GetProtectedAssets() []string {
+	if x != nil {
+		return x.ProtectedAssets
+	}
+	return nil
+}
+
+func (x *TenantPolicy) GetCanaries() []*CanaryPolicy {
+	if x != nil {
+		return x.Canaries
+	}
+	return nil
+}
+
+func (x *TenantPolicy) GetDeception() *DeceptionPolicy {
+	if x != nil {
+		return x.Deception
+	}
+	return nil
+}
+
+func (x *TenantPolicy) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *TenantPolicy) GetUpdatedAtMs() int64 {
+	if x != nil {
+		return x.UpdatedAtMs
+	}
+	return 0
+}
+
+type SyncTenantPolicyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Policy        *TenantPolicy          `protobuf:"bytes,1,opt,name=policy,proto3" json:"policy,omitempty"`
+	Source        string                 `protobuf:"bytes,2,opt,name=source,proto3" json:"source,omitempty"` // origem auditada (ex.: "api:posture_update")
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyncTenantPolicyRequest) Reset() {
+	*x = SyncTenantPolicyRequest{}
+	mi := &file_core_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncTenantPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncTenantPolicyRequest) ProtoMessage() {}
+
+func (x *SyncTenantPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncTenantPolicyRequest.ProtoReflect.Descriptor instead.
+func (*SyncTenantPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *SyncTenantPolicyRequest) GetPolicy() *TenantPolicy {
+	if x != nil {
+		return x.Policy
+	}
+	return nil
+}
+
+func (x *SyncTenantPolicyRequest) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+type SyncTenantPolicyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`      // "synced" | "stale_revision" | "rejected"
+	Revision      uint64                 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"` // revisão vigente após o pedido
+	Detail        string                 `protobuf:"bytes,3,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyncTenantPolicyResponse) Reset() {
+	*x = SyncTenantPolicyResponse{}
+	mi := &file_core_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyncTenantPolicyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyncTenantPolicyResponse) ProtoMessage() {}
+
+func (x *SyncTenantPolicyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyncTenantPolicyResponse.ProtoReflect.Descriptor instead.
+func (*SyncTenantPolicyResponse) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *SyncTenantPolicyResponse) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *SyncTenantPolicyResponse) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *SyncTenantPolicyResponse) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+// Registo de agente (reportado pelo próprio agente no arranque/heartbeat).
+type AgentInfo struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	AgentId        string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	ClientId       string                 `protobuf:"bytes,2,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	Os             string                 `protobuf:"bytes,3,opt,name=os,proto3" json:"os,omitempty"`                                                                                     // ex.: "linux", "windows", "macos"
+	Version        string                 `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`                                                                           // versão do binário do agente
+	Status         string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`                                                                             // "online" | "degraded" | ...
+	Sensors        map[string]string      `protobuf:"bytes,6,rep,name=sensors,proto3" json:"sensors,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // nome do sensor -> estado ("enabled"|"disabled"|"blocked_consent")
+	LastSeenMs     int64                  `protobuf:"varint,7,opt,name=last_seen_ms,json=lastSeenMs,proto3" json:"last_seen_ms,omitempty"`
+	RegisteredAtMs int64                  `protobuf:"varint,8,opt,name=registered_at_ms,json=registeredAtMs,proto3" json:"registered_at_ms,omitempty"`
+	PolicyRevision uint64                 `protobuf:"varint,9,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"` // última revisão de política aplicada pelo agente
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AgentInfo) Reset() {
+	*x = AgentInfo{}
+	mi := &file_core_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentInfo) ProtoMessage() {}
+
+func (x *AgentInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentInfo.ProtoReflect.Descriptor instead.
+func (*AgentInfo) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *AgentInfo) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *AgentInfo) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *AgentInfo) GetOs() string {
+	if x != nil {
+		return x.Os
+	}
+	return ""
+}
+
+func (x *AgentInfo) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *AgentInfo) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *AgentInfo) GetSensors() map[string]string {
+	if x != nil {
+		return x.Sensors
+	}
+	return nil
+}
+
+func (x *AgentInfo) GetLastSeenMs() int64 {
+	if x != nil {
+		return x.LastSeenMs
+	}
+	return 0
+}
+
+func (x *AgentInfo) GetRegisteredAtMs() int64 {
+	if x != nil {
+		return x.RegisteredAtMs
+	}
+	return 0
+}
+
+func (x *AgentInfo) GetPolicyRevision() uint64 {
+	if x != nil {
+		return x.PolicyRevision
+	}
+	return 0
+}
+
+type RegisterAgentRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Agent         *AgentInfo             `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterAgentRequest) Reset() {
+	*x = RegisterAgentRequest{}
+	mi := &file_core_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterAgentRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterAgentRequest) ProtoMessage() {}
+
+func (x *RegisterAgentRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterAgentRequest.ProtoReflect.Descriptor instead.
+func (*RegisterAgentRequest) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RegisterAgentRequest) GetAgent() *AgentInfo {
+	if x != nil {
+		return x.Agent
+	}
+	return nil
+}
+
+type AgentHeartbeatRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Agent         *AgentInfo             `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentHeartbeatRequest) Reset() {
+	*x = AgentHeartbeatRequest{}
+	mi := &file_core_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentHeartbeatRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentHeartbeatRequest) ProtoMessage() {}
+
+func (x *AgentHeartbeatRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentHeartbeatRequest.ProtoReflect.Descriptor instead.
+func (*AgentHeartbeatRequest) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *AgentHeartbeatRequest) GetAgent() *AgentInfo {
+	if x != nil {
+		return x.Agent
+	}
+	return nil
+}
+
+// Comando pendente entregue ao agente (ação registrada no Core, ainda não
+// consumida por nenhum agente). A assinatura HMAC vincula
+// decision_id+client_id+event_id (verificação no atuador do agente, INV-2).
+// Em `auto_contain` o agente executa de facto; em `dry_run` apenas regista.
+// `action_type == "rollback_action"` = ordem de reversão de `rollback_of`
+// (kill-switch, Prompt 5) — executada mesmo com a decisão já revertida no Core.
+type AgentCommand struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ActionId          string                 `protobuf:"bytes,1,opt,name=action_id,json=actionId,proto3" json:"action_id,omitempty"`
+	DecisionId        string                 `protobuf:"bytes,2,opt,name=decision_id,json=decisionId,proto3" json:"decision_id,omitempty"`
+	EventId           string                 `protobuf:"bytes,3,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	ClientId          string                 `protobuf:"bytes,4,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	ActionType        string                 `protobuf:"bytes,5,opt,name=action_type,json=actionType,proto3" json:"action_type,omitempty"` // nome canónico do Core (ex.: "block_ip", "rollback_action")
+	Target            string                 `protobuf:"bytes,6,opt,name=target,proto3" json:"target,omitempty"`
+	DecisionSignature string                 `protobuf:"bytes,7,opt,name=decision_signature,json=decisionSignature,proto3" json:"decision_signature,omitempty"` // HMAC do Core sobre decision|id|client|event
+	CreatedAtMs       int64                  `protobuf:"varint,8,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`
+	// --- Prompt 5: atuação real, segura e reversível ---
+	Params        map[string]string `protobuf:"bytes,9,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // ex.: {"ttl_seconds": "1800", "pid": "1234", "start_time": "…"}
+	TtlSeconds    int64             `protobuf:"varint,10,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`                                               // 0 = sem TTL (sem expiração automática pelo Core)
+	ExpiresAtMs   int64             `protobuf:"varint,11,opt,name=expires_at_ms,json=expiresAtMs,proto3" json:"expires_at_ms,omitempty"`                                          // 0 = sem expiração; o agente faz rollback ao atingir este instante
+	DryRun        bool              `protobuf:"varint,12,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`                                                           // true = agente só regista (legado/dry_run); false = executar de facto
+	RollbackOf    string            `protobuf:"bytes,13,opt,name=rollback_of,json=rollbackOf,proto3" json:"rollback_of,omitempty"`                                                // action_id revertido (só quando action_type == "rollback_action")
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentCommand) Reset() {
+	*x = AgentCommand{}
+	mi := &file_core_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentCommand) ProtoMessage() {}
+
+func (x *AgentCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentCommand.ProtoReflect.Descriptor instead.
+func (*AgentCommand) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *AgentCommand) GetActionId() string {
+	if x != nil {
+		return x.ActionId
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetDecisionId() string {
+	if x != nil {
+		return x.DecisionId
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetActionType() string {
+	if x != nil {
+		return x.ActionType
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetDecisionSignature() string {
+	if x != nil {
+		return x.DecisionSignature
+	}
+	return ""
+}
+
+func (x *AgentCommand) GetCreatedAtMs() int64 {
+	if x != nil {
+		return x.CreatedAtMs
+	}
+	return 0
+}
+
+func (x *AgentCommand) GetParams() map[string]string {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
+func (x *AgentCommand) GetTtlSeconds() int64 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
+func (x *AgentCommand) GetExpiresAtMs() int64 {
+	if x != nil {
+		return x.ExpiresAtMs
+	}
+	return 0
+}
+
+func (x *AgentCommand) GetDryRun() bool {
+	if x != nil {
+		return x.DryRun
+	}
+	return false
+}
+
+func (x *AgentCommand) GetRollbackOf() string {
+	if x != nil {
+		return x.RollbackOf
+	}
+	return ""
+}
+
+// Resposta comum a RegisterAgent/AgentHeartbeat: política mais recente do
+// tenant (para o agente aplicar dinamicamente) + comandos pendentes.
+type AgentSyncResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Status          string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"` // "registered" | "ok"
+	Agent           *AgentInfo             `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`   // estado persistido após o contacto
+	Policy          *TenantPolicy          `protobuf:"bytes,3,opt,name=policy,proto3" json:"policy,omitempty"` // política vigente do tenant (pode ser default)
+	PendingCommands []*AgentCommand        `protobuf:"bytes,4,rep,name=pending_commands,json=pendingCommands,proto3" json:"pending_commands,omitempty"`
+	ServerTimeMs    int64                  `protobuf:"varint,5,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *AgentSyncResponse) Reset() {
+	*x = AgentSyncResponse{}
+	mi := &file_core_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentSyncResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentSyncResponse) ProtoMessage() {}
+
+func (x *AgentSyncResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentSyncResponse.ProtoReflect.Descriptor instead.
+func (*AgentSyncResponse) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *AgentSyncResponse) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *AgentSyncResponse) GetAgent() *AgentInfo {
+	if x != nil {
+		return x.Agent
+	}
+	return nil
+}
+
+func (x *AgentSyncResponse) GetPolicy() *TenantPolicy {
+	if x != nil {
+		return x.Policy
+	}
+	return nil
+}
+
+func (x *AgentSyncResponse) GetPendingCommands() []*AgentCommand {
+	if x != nil {
+		return x.PendingCommands
+	}
+	return nil
+}
+
+func (x *AgentSyncResponse) GetServerTimeMs() int64 {
+	if x != nil {
+		return x.ServerTimeMs
+	}
+	return 0
+}
+
+type ListAgentsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ClientId      string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"` // vazio = todos os tenants
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAgentsRequest) Reset() {
+	*x = ListAgentsRequest{}
+	mi := &file_core_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAgentsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAgentsRequest) ProtoMessage() {}
+
+func (x *ListAgentsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAgentsRequest.ProtoReflect.Descriptor instead.
+func (*ListAgentsRequest) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ListAgentsRequest) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+type ListAgentsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Agents        []*AgentInfo           `protobuf:"bytes,1,rep,name=agents,proto3" json:"agents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAgentsResponse) Reset() {
+	*x = ListAgentsResponse{}
+	mi := &file_core_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAgentsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAgentsResponse) ProtoMessage() {}
+
+func (x *ListAgentsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_core_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAgentsResponse.ProtoReflect.Descriptor instead.
+func (*ListAgentsResponse) Descriptor() ([]byte, []int) {
+	return file_core_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ListAgentsResponse) GetAgents() []*AgentInfo {
+	if x != nil {
+		return x.Agents
+	}
+	return nil
+}
+
 var File_core_proto protoreflect.FileDescriptor
 
 const file_core_proto_rawDesc = "" +
@@ -761,7 +1725,7 @@ const file_core_proto_rawDesc = "" +
 	"\tclient_id\x18\b \x01(\tR\bclientId\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x80\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xde\x02\n" +
 	"\x10ActionPlanResult\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12(\n" +
@@ -771,7 +1735,12 @@ const file_core_proto_rawDesc = "" +
 	"reversible\x12-\n" +
 	"\x12reversibility_plan\x18\x05 \x01(\tR\x11reversibilityPlan\x12\x1b\n" +
 	"\tclient_id\x18\x06 \x01(\tR\bclientId\x12!\n" +
-	"\fforensic_ref\x18\a \x01(\tR\vforensicRef\"\x9d\x01\n" +
+	"\fforensic_ref\x18\a \x01(\tR\vforensicRef\x12\x17\n" +
+	"\adry_run\x18\b \x01(\bR\x06dryRun\x12\x1f\n" +
+	"\vttl_seconds\x18\t \x01(\x03R\n" +
+	"ttlSeconds\x12\"\n" +
+	"\rexpires_at_ms\x18\n" +
+	" \x01(\x03R\vexpiresAtMs\"\x9d\x01\n" +
 	"\x0fRollbackRequest\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x1f\n" +
 	"\vdecision_id\x18\x02 \x01(\tR\n" +
@@ -785,15 +1754,103 @@ const file_core_proto_rawDesc = "" +
 	"rolledBack\x12\x16\n" +
 	"\x06detail\x18\x03 \x01(\tR\x06detail\x12\x1d\n" +
 	"\n" +
-	"action_ids\x18\x04 \x03(\tR\tactionIds*J\n" +
+	"action_ids\x18\x04 \x03(\tR\tactionIds\"U\n" +
+	"\vOptInPolicy\x12\x18\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\x12,\n" +
+	"\x12consent_record_ref\x18\x02 \x01(\tR\x10consentRecordRef\"b\n" +
+	"\fCanaryPolicy\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x16\n" +
+	"\x06target\x18\x03 \x01(\tR\x06target\x12\x16\n" +
+	"\x06active\x18\x04 \x01(\bR\x06active\"\xa9\x01\n" +
+	"\x0fDeceptionPolicy\x12\x18\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1c\n" +
+	"\thoneypots\x18\x02 \x01(\bR\thoneypots\x12#\n" +
+	"\rcanary_tokens\x18\x03 \x01(\bR\fcanaryTokens\x12\x16\n" +
+	"\x06tarpit\x18\x04 \x01(\bR\x06tarpit\x12!\n" +
+	"\ftarpit_ports\x18\x05 \x03(\rR\vtarpitPorts\"\xd1\x03\n" +
+	"\fTenantPolicy\x12\x1b\n" +
+	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12)\n" +
+	"\x10automation_level\x18\x02 \x01(\tR\x0fautomationLevel\x12,\n" +
+	"\x04ueba\x18\x03 \x01(\v2\x18.fcf.core.v1.OptInPolicyR\x04ueba\x12*\n" +
+	"\x03dlp\x18\x04 \x01(\v2\x18.fcf.core.v1.OptInPolicyR\x03dlp\x12A\n" +
+	"\x0fnetwork_traffic\x18\x05 \x01(\v2\x18.fcf.core.v1.OptInPolicyR\x0enetworkTraffic\x12)\n" +
+	"\x10protected_assets\x18\x06 \x03(\tR\x0fprotectedAssets\x125\n" +
+	"\bcanaries\x18\a \x03(\v2\x19.fcf.core.v1.CanaryPolicyR\bcanaries\x12:\n" +
+	"\tdeception\x18\b \x01(\v2\x1c.fcf.core.v1.DeceptionPolicyR\tdeception\x12\x1a\n" +
+	"\brevision\x18\t \x01(\x04R\brevision\x12\"\n" +
+	"\rupdated_at_ms\x18\n" +
+	" \x01(\x03R\vupdatedAtMs\"d\n" +
+	"\x17SyncTenantPolicyRequest\x121\n" +
+	"\x06policy\x18\x01 \x01(\v2\x19.fcf.core.v1.TenantPolicyR\x06policy\x12\x16\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\"f\n" +
+	"\x18SyncTenantPolicyResponse\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\x12\x16\n" +
+	"\x06detail\x18\x03 \x01(\tR\x06detail\"\xf5\x02\n" +
+	"\tAgentInfo\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1b\n" +
+	"\tclient_id\x18\x02 \x01(\tR\bclientId\x12\x0e\n" +
+	"\x02os\x18\x03 \x01(\tR\x02os\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\tR\aversion\x12\x16\n" +
+	"\x06status\x18\x05 \x01(\tR\x06status\x12=\n" +
+	"\asensors\x18\x06 \x03(\v2#.fcf.core.v1.AgentInfo.SensorsEntryR\asensors\x12 \n" +
+	"\flast_seen_ms\x18\a \x01(\x03R\n" +
+	"lastSeenMs\x12(\n" +
+	"\x10registered_at_ms\x18\b \x01(\x03R\x0eregisteredAtMs\x12'\n" +
+	"\x0fpolicy_revision\x18\t \x01(\x04R\x0epolicyRevision\x1a:\n" +
+	"\fSensorsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"D\n" +
+	"\x14RegisterAgentRequest\x12,\n" +
+	"\x05agent\x18\x01 \x01(\v2\x16.fcf.core.v1.AgentInfoR\x05agent\"E\n" +
+	"\x15AgentHeartbeatRequest\x12,\n" +
+	"\x05agent\x18\x01 \x01(\v2\x16.fcf.core.v1.AgentInfoR\x05agent\"\x89\x04\n" +
+	"\fAgentCommand\x12\x1b\n" +
+	"\taction_id\x18\x01 \x01(\tR\bactionId\x12\x1f\n" +
+	"\vdecision_id\x18\x02 \x01(\tR\n" +
+	"decisionId\x12\x19\n" +
+	"\bevent_id\x18\x03 \x01(\tR\aeventId\x12\x1b\n" +
+	"\tclient_id\x18\x04 \x01(\tR\bclientId\x12\x1f\n" +
+	"\vaction_type\x18\x05 \x01(\tR\n" +
+	"actionType\x12\x16\n" +
+	"\x06target\x18\x06 \x01(\tR\x06target\x12-\n" +
+	"\x12decision_signature\x18\a \x01(\tR\x11decisionSignature\x12\"\n" +
+	"\rcreated_at_ms\x18\b \x01(\x03R\vcreatedAtMs\x12=\n" +
+	"\x06params\x18\t \x03(\v2%.fcf.core.v1.AgentCommand.ParamsEntryR\x06params\x12\x1f\n" +
+	"\vttl_seconds\x18\n" +
+	" \x01(\x03R\n" +
+	"ttlSeconds\x12\"\n" +
+	"\rexpires_at_ms\x18\v \x01(\x03R\vexpiresAtMs\x12\x17\n" +
+	"\adry_run\x18\f \x01(\bR\x06dryRun\x12\x1f\n" +
+	"\vrollback_of\x18\r \x01(\tR\n" +
+	"rollbackOf\x1a9\n" +
+	"\vParamsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf8\x01\n" +
+	"\x11AgentSyncResponse\x12\x16\n" +
+	"\x06status\x18\x01 \x01(\tR\x06status\x12,\n" +
+	"\x05agent\x18\x02 \x01(\v2\x16.fcf.core.v1.AgentInfoR\x05agent\x121\n" +
+	"\x06policy\x18\x03 \x01(\v2\x19.fcf.core.v1.TenantPolicyR\x06policy\x12D\n" +
+	"\x10pending_commands\x18\x04 \x03(\v2\x19.fcf.core.v1.AgentCommandR\x0fpendingCommands\x12$\n" +
+	"\x0eserver_time_ms\x18\x05 \x01(\x03R\fserverTimeMs\"0\n" +
+	"\x11ListAgentsRequest\x12\x1b\n" +
+	"\tclient_id\x18\x01 \x01(\tR\bclientId\"D\n" +
+	"\x12ListAgentsResponse\x12.\n" +
+	"\x06agents\x18\x01 \x03(\v2\x16.fcf.core.v1.AgentInfoR\x06agents*J\n" +
 	"\bSeverity\x12\x11\n" +
 	"\rSEVERITY_INFO\x10\x00\x12\x14\n" +
 	"\x10SEVERITY_WARNING\x10\x01\x12\x15\n" +
-	"\x11SEVERITY_CRITICAL\x10\x022\x92\x02\n" +
+	"\x11SEVERITY_CRITICAL\x10\x022\xec\x04\n" +
 	"\x13CoreDecisionService\x12L\n" +
 	"\x15HandleNormalizedEvent\x12\x1c.fcf.core.v1.NormalizedEvent\x1a\x15.fcf.core.v1.Decision\x12`\n" +
 	"\x18RequestContainmentAction\x12%.fcf.core.v1.ContainmentActionRequest\x1a\x1d.fcf.core.v1.ActionPlanResult\x12K\n" +
-	"\x0eRollbackAction\x12\x1c.fcf.core.v1.RollbackRequest\x1a\x1b.fcf.core.v1.RollbackResultB.\n" +
+	"\x0eRollbackAction\x12\x1c.fcf.core.v1.RollbackRequest\x1a\x1b.fcf.core.v1.RollbackResult\x12_\n" +
+	"\x10SyncTenantPolicy\x12$.fcf.core.v1.SyncTenantPolicyRequest\x1a%.fcf.core.v1.SyncTenantPolicyResponse\x12R\n" +
+	"\rRegisterAgent\x12!.fcf.core.v1.RegisterAgentRequest\x1a\x1e.fcf.core.v1.AgentSyncResponse\x12T\n" +
+	"\x0eAgentHeartbeat\x12\".fcf.core.v1.AgentHeartbeatRequest\x1a\x1e.fcf.core.v1.AgentSyncResponse\x12M\n" +
+	"\n" +
+	"ListAgents\x12\x1e.fcf.core.v1.ListAgentsRequest\x1a\x1f.fcf.core.v1.ListAgentsResponseB.\n" +
 	"\fcom.fcf.coreB\tCoreProtoZ\x13github.com/fcf/coreb\x06proto3"
 
 var (
@@ -809,7 +1866,7 @@ func file_core_proto_rawDescGZIP() []byte {
 }
 
 var file_core_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_core_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_core_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_core_proto_goTypes = []any{
 	(Severity)(0),                    // 0: fcf.core.v1.Severity
 	(*NormalizedEvent)(nil),          // 1: fcf.core.v1.NormalizedEvent
@@ -818,24 +1875,61 @@ var file_core_proto_goTypes = []any{
 	(*ActionPlanResult)(nil),         // 4: fcf.core.v1.ActionPlanResult
 	(*RollbackRequest)(nil),          // 5: fcf.core.v1.RollbackRequest
 	(*RollbackResult)(nil),           // 6: fcf.core.v1.RollbackResult
-	nil,                              // 7: fcf.core.v1.NormalizedEvent.AttributesEntry
-	nil,                              // 8: fcf.core.v1.ContainmentActionRequest.ParamsEntry
+	(*OptInPolicy)(nil),              // 7: fcf.core.v1.OptInPolicy
+	(*CanaryPolicy)(nil),             // 8: fcf.core.v1.CanaryPolicy
+	(*DeceptionPolicy)(nil),          // 9: fcf.core.v1.DeceptionPolicy
+	(*TenantPolicy)(nil),             // 10: fcf.core.v1.TenantPolicy
+	(*SyncTenantPolicyRequest)(nil),  // 11: fcf.core.v1.SyncTenantPolicyRequest
+	(*SyncTenantPolicyResponse)(nil), // 12: fcf.core.v1.SyncTenantPolicyResponse
+	(*AgentInfo)(nil),                // 13: fcf.core.v1.AgentInfo
+	(*RegisterAgentRequest)(nil),     // 14: fcf.core.v1.RegisterAgentRequest
+	(*AgentHeartbeatRequest)(nil),    // 15: fcf.core.v1.AgentHeartbeatRequest
+	(*AgentCommand)(nil),             // 16: fcf.core.v1.AgentCommand
+	(*AgentSyncResponse)(nil),        // 17: fcf.core.v1.AgentSyncResponse
+	(*ListAgentsRequest)(nil),        // 18: fcf.core.v1.ListAgentsRequest
+	(*ListAgentsResponse)(nil),       // 19: fcf.core.v1.ListAgentsResponse
+	nil,                              // 20: fcf.core.v1.NormalizedEvent.AttributesEntry
+	nil,                              // 21: fcf.core.v1.ContainmentActionRequest.ParamsEntry
+	nil,                              // 22: fcf.core.v1.AgentInfo.SensorsEntry
+	nil,                              // 23: fcf.core.v1.AgentCommand.ParamsEntry
 }
 var file_core_proto_depIdxs = []int32{
-	0, // 0: fcf.core.v1.NormalizedEvent.severity:type_name -> fcf.core.v1.Severity
-	7, // 1: fcf.core.v1.NormalizedEvent.attributes:type_name -> fcf.core.v1.NormalizedEvent.AttributesEntry
-	8, // 2: fcf.core.v1.ContainmentActionRequest.params:type_name -> fcf.core.v1.ContainmentActionRequest.ParamsEntry
-	1, // 3: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:input_type -> fcf.core.v1.NormalizedEvent
-	3, // 4: fcf.core.v1.CoreDecisionService.RequestContainmentAction:input_type -> fcf.core.v1.ContainmentActionRequest
-	5, // 5: fcf.core.v1.CoreDecisionService.RollbackAction:input_type -> fcf.core.v1.RollbackRequest
-	2, // 6: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:output_type -> fcf.core.v1.Decision
-	4, // 7: fcf.core.v1.CoreDecisionService.RequestContainmentAction:output_type -> fcf.core.v1.ActionPlanResult
-	6, // 8: fcf.core.v1.CoreDecisionService.RollbackAction:output_type -> fcf.core.v1.RollbackResult
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	0,  // 0: fcf.core.v1.NormalizedEvent.severity:type_name -> fcf.core.v1.Severity
+	20, // 1: fcf.core.v1.NormalizedEvent.attributes:type_name -> fcf.core.v1.NormalizedEvent.AttributesEntry
+	21, // 2: fcf.core.v1.ContainmentActionRequest.params:type_name -> fcf.core.v1.ContainmentActionRequest.ParamsEntry
+	7,  // 3: fcf.core.v1.TenantPolicy.ueba:type_name -> fcf.core.v1.OptInPolicy
+	7,  // 4: fcf.core.v1.TenantPolicy.dlp:type_name -> fcf.core.v1.OptInPolicy
+	7,  // 5: fcf.core.v1.TenantPolicy.network_traffic:type_name -> fcf.core.v1.OptInPolicy
+	8,  // 6: fcf.core.v1.TenantPolicy.canaries:type_name -> fcf.core.v1.CanaryPolicy
+	9,  // 7: fcf.core.v1.TenantPolicy.deception:type_name -> fcf.core.v1.DeceptionPolicy
+	10, // 8: fcf.core.v1.SyncTenantPolicyRequest.policy:type_name -> fcf.core.v1.TenantPolicy
+	22, // 9: fcf.core.v1.AgentInfo.sensors:type_name -> fcf.core.v1.AgentInfo.SensorsEntry
+	13, // 10: fcf.core.v1.RegisterAgentRequest.agent:type_name -> fcf.core.v1.AgentInfo
+	13, // 11: fcf.core.v1.AgentHeartbeatRequest.agent:type_name -> fcf.core.v1.AgentInfo
+	23, // 12: fcf.core.v1.AgentCommand.params:type_name -> fcf.core.v1.AgentCommand.ParamsEntry
+	13, // 13: fcf.core.v1.AgentSyncResponse.agent:type_name -> fcf.core.v1.AgentInfo
+	10, // 14: fcf.core.v1.AgentSyncResponse.policy:type_name -> fcf.core.v1.TenantPolicy
+	16, // 15: fcf.core.v1.AgentSyncResponse.pending_commands:type_name -> fcf.core.v1.AgentCommand
+	13, // 16: fcf.core.v1.ListAgentsResponse.agents:type_name -> fcf.core.v1.AgentInfo
+	1,  // 17: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:input_type -> fcf.core.v1.NormalizedEvent
+	3,  // 18: fcf.core.v1.CoreDecisionService.RequestContainmentAction:input_type -> fcf.core.v1.ContainmentActionRequest
+	5,  // 19: fcf.core.v1.CoreDecisionService.RollbackAction:input_type -> fcf.core.v1.RollbackRequest
+	11, // 20: fcf.core.v1.CoreDecisionService.SyncTenantPolicy:input_type -> fcf.core.v1.SyncTenantPolicyRequest
+	14, // 21: fcf.core.v1.CoreDecisionService.RegisterAgent:input_type -> fcf.core.v1.RegisterAgentRequest
+	15, // 22: fcf.core.v1.CoreDecisionService.AgentHeartbeat:input_type -> fcf.core.v1.AgentHeartbeatRequest
+	18, // 23: fcf.core.v1.CoreDecisionService.ListAgents:input_type -> fcf.core.v1.ListAgentsRequest
+	2,  // 24: fcf.core.v1.CoreDecisionService.HandleNormalizedEvent:output_type -> fcf.core.v1.Decision
+	4,  // 25: fcf.core.v1.CoreDecisionService.RequestContainmentAction:output_type -> fcf.core.v1.ActionPlanResult
+	6,  // 26: fcf.core.v1.CoreDecisionService.RollbackAction:output_type -> fcf.core.v1.RollbackResult
+	12, // 27: fcf.core.v1.CoreDecisionService.SyncTenantPolicy:output_type -> fcf.core.v1.SyncTenantPolicyResponse
+	17, // 28: fcf.core.v1.CoreDecisionService.RegisterAgent:output_type -> fcf.core.v1.AgentSyncResponse
+	17, // 29: fcf.core.v1.CoreDecisionService.AgentHeartbeat:output_type -> fcf.core.v1.AgentSyncResponse
+	19, // 30: fcf.core.v1.CoreDecisionService.ListAgents:output_type -> fcf.core.v1.ListAgentsResponse
+	24, // [24:31] is the sub-list for method output_type
+	17, // [17:24] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_core_proto_init() }
@@ -849,7 +1943,7 @@ func file_core_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_core_proto_rawDesc), len(file_core_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   8,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
