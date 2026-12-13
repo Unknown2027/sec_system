@@ -37,7 +37,7 @@ export const FX = {
     pulseRadius: 340,
     pulseMs: 1600,
     /** Altura do horizonte (% da altura do canvas). */
-    horizonRatio: 0.6,
+    horizonRatio: 0.64,
   },
 
   /** Equalizador de voz no horizonte. */

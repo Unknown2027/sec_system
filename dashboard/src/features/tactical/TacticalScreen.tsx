@@ -99,16 +99,22 @@ export function TacticalScreen() {
   const [patchError, setPatchError] = useState<string | null>(null)
   const [streamLive, setStreamLive] = useState(false)
 
+  const fetchRealIncidents = useCallback(async () => {
+    if (sim || !identity) return null
+    const filters: IncidentFilters = { limit: PAGE_SIZE, offset: page * PAGE_SIZE }
+    if (filterSeverity !== '') filters.severity = Number(filterSeverity)
+    if (filterStage.trim()) filters.stage = filterStage.trim()
+    if (filterStatus) filters.status = filterStatus
+    return api.listIncidents(identity, filters)
+  }, [identity, sim, page, filterSeverity, filterStage, filterStatus])
+
   const loadReal = useCallback(async () => {
     if (sim || !identity) return
     setRealLoading(true)
     setRealError(null)
     try {
-      const filters: IncidentFilters = { limit: PAGE_SIZE, offset: page * PAGE_SIZE }
-      if (filterSeverity !== '') filters.severity = Number(filterSeverity)
-      if (filterStage.trim()) filters.stage = filterStage.trim()
-      if (filterStatus) filters.status = filterStatus
-      const r = await api.listIncidents(identity, filters)
+      const r = await fetchRealIncidents()
+      if (!r) return
       setRealIncidents(r.incidents)
       setRealTotal(r.total)
       if (r.incidents[0]) setRealSelectedId((prev) => prev || r.incidents[0]!.id)
@@ -117,11 +123,27 @@ export function TacticalScreen() {
     } finally {
       setRealLoading(false)
     }
-  }, [identity, sim, page, filterSeverity, filterStage, filterStatus])
+  }, [fetchRealIncidents, identity, sim])
 
   useEffect(() => {
-    void loadReal()
-  }, [loadReal])
+    if (sim || !identity) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const r = await fetchRealIncidents()
+        if (cancelled || !r) return
+        setRealIncidents(r.incidents)
+        setRealTotal(r.total)
+        setRealError(null)
+        if (r.incidents[0]) setRealSelectedId((prev) => prev || r.incidents[0]!.id)
+      } catch (e) {
+        if (!cancelled) setRealError(e instanceof Error ? e.message : 'Erro ao carregar incidentes')
+      } finally {
+        if (!cancelled) setRealLoading(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [fetchRealIncidents, identity, sim])
 
   // SSE: atualizações em tempo real sem polling (cookie de sessão).
   useEffect(() => {
@@ -223,118 +245,122 @@ export function TacticalScreen() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-black">3 · Consola Tática de Incidentes (XAI + Kill Chain)</h1>
+        <h1 className="text-lg font-black">3 · Consola Tática de Incidentes (XAI + Kill Chain)</h1>
         {sim ? <SimulationTag /> : null}
       </div>
 
-      <Panel
-        title="Incidentes correlacionados"
-        subtitle={
-          sim
-            ? 'SIMULAÇÃO: incidentes sintéticos com kill-chain e rationale XAI.'
-            : 'REAL: feed Kafka (telemetry.correlated/decisions) persistido no Control Plane, isolado por tenant.'
-        }
-        actions={sim ? <SimulationTag /> : (
-          <span className="flex items-center gap-2">
-            <Badge tone={streamLive ? 'ok' : 'neutral'}>{streamLive ? 'stream ao vivo' : 'stream'}</Badge>
-            <Badge tone="accent">GET /api/v1/incidents</Badge>
-          </span>
-        )}
-      >
-        {sim && selected ? (
-          <>
-            <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="Incidentes">
-              {SIM_INCIDENTS.map((inc) => (
-                <button
-                  key={inc.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected.id === inc.id}
-                  onClick={() => setSelectedId(inc.id)}
-                  className={`rounded-lg border px-3 py-1.5 text-left text-xs font-bold ${
-                    selected.id === inc.id ? 'border-accent bg-accent/15 text-white' : 'border-edge bg-panel-2 text-slate-300'
-                  }`}
-                >
-                  {inc.id} · {inc.title}
-                </button>
-              ))}
-            </div>
-            <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
-              <div>
-                <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <Badge tone={severityTone(selected.severity)}>{selected.severity}</Badge>
-                  <Badge tone="neutral">{selected.attack_stage}</Badge>
-                  <Badge tone={selected.approved ? 'ok' : 'warn'}>
-                    {selected.approved ? 'decisão aprovada' : 'decisão recusada/monitorizada'}
-                  </Badge>
-                  {selected.matched_rule ? <Badge tone="accent">regra: {selected.matched_rule}</Badge> : null}
-                  <span className="font-mono text-[11px] text-muted">origem {selected.source_ip}</span>
-                </div>
-                <KillChain incident={selected} />
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <Panel
+          title="Incidentes correlacionados"
+          subtitle={
+            sim
+              ? 'SIMULAÇÃO: incidentes sintéticos com kill-chain e rationale XAI.'
+              : 'REAL: feed Kafka (telemetry.correlated/decisions) isolado por tenant.'
+          }
+          actions={sim ? <SimulationTag /> : (
+            <span className="flex items-center gap-1.5">
+              <Badge tone={streamLive ? 'ok' : 'neutral'}>{streamLive ? 'stream ao vivo' : 'stream'}</Badge>
+              <Badge tone="accent">GET /api/v1/incidents</Badge>
+            </span>
+          )}
+          className="md:col-span-2 xl:col-span-6"
+        >
+          {sim && selected ? (
+            <>
+              <div className="mb-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Incidentes">
+                {SIM_INCIDENTS.map((inc) => (
+                  <button
+                    key={inc.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected.id === inc.id}
+                    onClick={() => setSelectedId(inc.id)}
+                    className={`rounded-lg border px-2.5 py-1 text-left text-xs font-bold ${
+                      selected.id === inc.id ? 'border-accent bg-accent/15 text-white' : 'border-edge bg-panel-2 text-slate-300'
+                    }`}
+                  >
+                    {inc.id} · {inc.title}
+                  </button>
+                ))}
               </div>
-              <div className="space-y-3">
-                <ScoreBar score={selected.ml_score} />
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted">Explicação (XAI / rationale)</h3>
-                  <p className="mt-1 rounded-lg border border-edge bg-panel-2/60 p-3 text-sm leading-relaxed text-slate-200">
-                    {selected.rationale}
-                  </p>
+              <div className="grid gap-3 lg:grid-cols-[1.25fr_1fr]">
+                <div className="max-h-60 overflow-y-auto pr-1">
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <Badge tone={severityTone(selected.severity)}>{selected.severity}</Badge>
+                    <Badge tone="neutral">{selected.attack_stage}</Badge>
+                    <Badge tone={selected.approved ? 'ok' : 'warn'}>
+                      {selected.approved ? 'decisão aprovada' : 'decisão recusada/monitorizada'}
+                    </Badge>
+                    {selected.matched_rule ? <Badge tone="accent">regra: {selected.matched_rule}</Badge> : null}
+                    <span className="font-mono text-[11px] text-muted">origem {selected.source_ip}</span>
+                  </div>
+                  <KillChain incident={selected} />
                 </div>
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted">TTPs / MITRE</h3>
-                  <p className="mt-1 flex flex-wrap gap-1">
-                    {selected.ttps.map((t) => (
-                      <span key={t} className="rounded bg-panel-2 px-1.5 py-0.5 font-mono text-[11px] text-accent">{t}</span>
-                    ))}
-                  </p>
+                <div className="space-y-2.5">
+                  <ScoreBar score={selected.ml_score} />
+                  <div>
+                    <h3 className="text-[11px] font-bold uppercase tracking-wide text-muted">Explicação (XAI / rationale)</h3>
+                    <p className="mt-1 rounded-lg border border-edge bg-panel-2/60 p-2.5 text-xs leading-relaxed text-slate-200">
+                      {selected.rationale}
+                    </p>
+                  </div>
+                  <div>
+                    <h3 className="text-[11px] font-bold uppercase tracking-wide text-muted">TTPs / MITRE</h3>
+                    <p className="mt-1 flex flex-wrap gap-1">
+                      {selected.ttps.map((t) => (
+                        <span key={t} className="rounded bg-panel-2 px-1.5 py-0.5 font-mono text-[11px] text-accent">{t}</span>
+                      ))}
+                    </p>
+                  </div>
                 </div>
               </div>
+            </>
+          ) : realLoading ? (
+            <Spinner label="A carregar incidentes reais…" />
+          ) : realError ? (
+            <Banner tone="danger">Falha ao carregar incidentes: {realError}</Banner>
+          ) : realIncidents.length === 0 ? (
+            <EmptyState
+              title="Sem incidentes para este tenant"
+              hint="O feed Kafka (telemetry.correlated/decisions) ainda não publicou incidentes para o seu tenant."
+            />
+          ) : (
+            <div className="max-h-72 overflow-y-auto pr-1">
+              <RealIncidentsPanel
+                incidents={realIncidents}
+                total={realTotal}
+                selected={realSelected}
+                onSelect={setRealSelectedId}
+                streamLive={streamLive}
+                onReload={() => void loadReal()}
+                filters={{
+                  severity: filterSeverity, stage: filterStage, status: filterStatus,
+                  onSeverity: (v) => { setFilterSeverity(v); setPage(0) },
+                  onStage: (v) => { setFilterStage(v); setPage(0) },
+                  onStatus: (v) => { setFilterStatus(v); setPage(0) },
+                }}
+                page={page}
+                pageSize={PAGE_SIZE}
+                onPage={setPage}
+                patchStatus={patchStatus}
+                onPatchStatus={setPatchStatus}
+                patchBusy={patchBusy}
+                patchError={patchError}
+                onApplyStatus={() => void applyStatus()}
+              />
             </div>
-          </>
-        ) : realLoading ? (
-          <Spinner label="A carregar incidentes reais…" />
-        ) : realError ? (
-          <Banner tone="danger">Falha ao carregar incidentes: {realError}</Banner>
-        ) : realIncidents.length === 0 ? (
-          <EmptyState
-            title="Sem incidentes para este tenant"
-            hint="O feed Kafka (telemetry.correlated/decisions) ainda não publicou incidentes para o seu tenant, ou os filtros excluem tudo. Ajusta os filtros ou verifica a ingestão no Control Plane."
-          />
-        ) : (
-          <RealIncidentsPanel
-            incidents={realIncidents}
-            total={realTotal}
-            selected={realSelected}
-            onSelect={setRealSelectedId}
-            streamLive={streamLive}
-            onReload={() => void loadReal()}
-            filters={{
-              severity: filterSeverity, stage: filterStage, status: filterStatus,
-              onSeverity: (v) => { setFilterSeverity(v); setPage(0) },
-              onStage: (v) => { setFilterStage(v); setPage(0) },
-              onStatus: (v) => { setFilterStatus(v); setPage(0) },
-            }}
-            page={page}
-            pageSize={PAGE_SIZE}
-            onPage={setPage}
-            patchStatus={patchStatus}
-            onPatchStatus={setPatchStatus}
-            patchBusy={patchBusy}
-            patchError={patchError}
-            onApplyStatus={() => void applyStatus()}
-          />
-        )}
-      </Panel>
+          )}
+        </Panel>
 
-      <div className="grid gap-4 lg:grid-cols-2">
         <Panel
           title="Avaliador de Política (Policy Engine)"
-          subtitle="POST /api/v1/policy/evaluate — regra por omissão: canary_touch && ml_score>0.85, TTL 900s. Ativos protegidos removem ações sensíveis; observe nunca executa."
+          subtitle="POST /api/v1/policy/evaluate — canary_touch && ml_score>0.85, TTL 900s."
           actions={sim ? <SimulationTag /> : undefined}
+          className="xl:col-span-3"
         >
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-2.5 grid-cols-2">
             <Field label="Alvo" htmlFor="eval-target">
               <TextInput id="eval-target" value={evalTarget} onChange={(e) => setEvalTarget(e.target.value)} />
             </Field>
@@ -348,7 +374,7 @@ export function TacticalScreen() {
                 <option value="2">2 · CRITICAL</option>
               </Select>
             </Field>
-            <label className="flex items-end gap-2 pb-2 text-sm font-semibold">
+            <label className="flex items-end gap-2 pb-2 text-xs font-semibold">
               <input
                 type="checkbox"
                 checked={evalCanary}
@@ -358,15 +384,15 @@ export function TacticalScreen() {
               canary_touch
             </label>
           </div>
-          {evalError ? <div className="mt-3"><Banner tone="warn">{evalError}</Banner></div> : null}
-          <div className="mt-3">
+          {evalError ? <div className="mt-2"><Banner tone="warn">{evalError}</Banner></div> : null}
+          <div className="mt-2.5">
             <PrimaryButton type="button" onClick={() => void evaluate()} disabled={evaluating}>
               {evaluating ? 'A avaliar…' : 'Avaliar política'}
             </PrimaryButton>
           </div>
           {plan ? (
-            <div className="mt-4 rounded-xl border border-edge bg-panel-2/60 p-3 text-sm">
-              <p className="flex flex-wrap items-center gap-2">
+            <div className="mt-3 rounded-xl border border-edge bg-panel-2/60 p-2.5 text-xs">
+              <p className="flex flex-wrap items-center gap-1.5">
                 <Badge tone={plan.observe_only ? 'warn' : 'ok'}>
                   {plan.observe_only ? 'observe-only (nada executa)' : 'plano executável'}
                 </Badge>
@@ -374,7 +400,7 @@ export function TacticalScreen() {
                 {plan.matched_rule_id ? <Badge tone="accent">regra: {plan.matched_rule_id}</Badge> : null}
                 {plan.ttl_seconds ? <Badge tone="neutral">TTL {plan.ttl_seconds}s</Badge> : null}
               </p>
-              <p className="mt-2 text-slate-300">
+              <p className="mt-1.5 text-slate-300">
                 {plan.actions.length > 0 ? (
                   <>Ações do plano: {plan.actions.map((a) => (
                     <span key={a} className="mr-1 inline-block rounded bg-panel px-1.5 py-0.5 font-mono text-[11px] text-accent">{a}</span>
@@ -384,19 +410,19 @@ export function TacticalScreen() {
                 )}
               </p>
               {plan.blocked_protected_actions && plan.blocked_protected_actions.length > 0 ? (
-                <p className="mt-2 text-danger">
+                <p className="mt-1.5 text-danger">
                   Bloqueadas por ativo protegido: {plan.blocked_protected_actions.join(', ')}
                 </p>
               ) : null}
             </div>
           ) : (
-            <p className="mt-3 text-xs text-muted">Sem avaliação ainda. Ajusta os factos e avalia.</p>
+            <p className="mt-2.5 text-xs text-muted">Sem avaliação ainda. Ajusta os factos e avalia.</p>
           )}
         </Panel>
 
         <Panel
           title="Audit-decision log"
-          subtitle="GET /api/v1/audit — ações tomadas ou recusadas, com hash encadeado (tamper-evidente)."
+          subtitle="GET /api/v1/audit — hash encadeado (tamper-evidente)."
           actions={
             sim ? <SimulationTag /> : (
               <GhostButton type="button" onClick={() => void reloadAudit()} disabled={loadingAudit}>
@@ -404,6 +430,7 @@ export function TacticalScreen() {
               </GhostButton>
             )
           }
+          className="xl:col-span-3"
         >
           {auditError ? <Banner tone="warn">{auditError}</Banner> : null}
           {loadingAudit ? <Spinner label="A carregar auditoria…" /> : null}
@@ -413,21 +440,21 @@ export function TacticalScreen() {
               hint={
                 sim
                   ? 'SIMULAÇÃO sem registos.'
-                  : 'Sem entradas para este tenant. Ações no Control Plane (postura, opt-ins, aprovações, kill-switch…) aparecem aqui.'
+                  : 'Ações no Control Plane aparecem aqui.'
               }
             />
           ) : (
-            <ol className="max-h-96 space-y-2 overflow-y-auto pr-1">
+            <ol className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
               {[...audit].reverse().map((e) => (
-                <li key={e.seq} className="rounded-lg border border-edge/70 bg-panel-2/50 px-3 py-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
+                <li key={e.seq} className="rounded-lg border border-edge/70 bg-panel-2/50 px-2.5 py-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono text-muted">#{e.seq}</span>
                     <span className="font-bold text-slate-200">{e.action}</span>
-                    <span className="text-muted">{fmtMs(e.timestamp_ms)}</span>
-                    <span className="font-mono text-[11px] text-accent">{e.actor}</span>
+                    <span className="text-[11px] text-muted">{fmtMs(e.timestamp_ms)}</span>
+                    <span className="font-mono text-[10px] text-accent">{e.actor}</span>
                   </div>
-                  <p className="mt-1 break-words text-slate-300">{e.detail}</p>
-                  <p className="mt-1 break-all font-mono text-[10px] text-muted">hash {e.hash.slice(0, 16)}…</p>
+                  <p className="mt-0.5 break-words text-[11px] text-slate-300">{e.detail}</p>
+                  <p className="mt-0.5 break-all font-mono text-[10px] text-muted">hash {e.hash.slice(0, 16)}…</p>
                 </li>
               ))}
             </ol>

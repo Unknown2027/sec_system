@@ -83,12 +83,19 @@ export function CounterScreen(props: { voiceDraft?: Record<string, unknown> | nu
   useEffect(() => {
     const d = props.voiceDraft
     if (!d || voiceDraftApplied) return
-    const kind = typeof d.kind === 'string' ? d.kind : ''
-    const tgt = typeof d.target === 'string' ? d.target : ''
-    if (kind) setActionType(kind)
-    if (tgt) setTarget(tgt)
-    setVoiceDraftApplied(true)
-    setNotice('Rascunho preenchido por voz — revise e confirme manualmente (nada foi executado).')
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      const kind = typeof d.kind === 'string' ? d.kind : ''
+      const tgt = typeof d.target === 'string' ? d.target : ''
+      if (kind) setActionType(kind)
+      if (tgt) setTarget(tgt)
+      setVoiceDraftApplied(true)
+      setNotice('Rascunho preenchido por voz — revise e confirme manualmente (nada foi executado).')
+    })
+    return () => {
+      cancelled = true
+    }
   }, [props.voiceDraft, voiceDraftApplied])
 
   const needsLegal = isCounterOffensive(actionType)
@@ -322,9 +329,9 @@ export function CounterScreen(props: { voiceDraft?: Record<string, unknown> | nu
   const claimsExpired = tokenExpired(claims)
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-black">4 · Centro de Controlo de Contra-Ofensiva e Ledger</h1>
+        <h1 className="text-lg font-black">4 · Centro de Controlo de Contra-Ofensiva e Ledger</h1>
         {sim ? <SimulationTag /> : null}
       </div>
       {error ? <Banner tone="warn">Control Plane: {error}</Banner> : null}
@@ -336,278 +343,280 @@ export function CounterScreen(props: { voiceDraft?: Record<string, unknown> | nu
       ) : null}
       <VoiceDraftBannerSlot />
 
-      <Panel
-        title="Fluxo human-in-the-loop — aprovação dupla (4 olhos)"
-        subtitle="Etapa 1: crias um pedido pending (ligado à tua identidade). Etapa 2: um SEGUNDO utilizador distinto, com MFA, confirma na fila. Auto-aprovação é recusada pelo servidor."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        <div className="grid gap-3 md:grid-cols-3">
-          <Field label="Tipo de ação" htmlFor="ctr-action">
-            <Select id="ctr-action" value={actionType} onChange={(e) => setActionType(e.target.value)}>
-              <optgroup label="Contra-ofensiva (Gate Jurídico)">
-                {COUNTER_TECHNIQUES.map((a) => <option key={a} value={a}>{a}</option>)}
-              </optgroup>
-              <optgroup label="Contenção interna">
-                {CONTAINMENT_ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-              </optgroup>
-            </Select>
-          </Field>
-          <Field label="Alvo" htmlFor="ctr-target">
-            <TextInput id="ctr-target" value={target} onChange={(e) => setTarget(e.target.value)} />
-          </Field>
-          <Field label="Caso legal (case_id)" htmlFor="ctr-case">
-            <TextInput id="ctr-case" value={caseId} onChange={(e) => setCaseId(e.target.value)} />
-          </Field>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <PrimaryButton type="button" onClick={() => void createApproval()} disabled={busy === 'approval'}>
-            {busy === 'approval' ? 'A registar…' : '1) Criar pedido (pending)'}
-          </PrimaryButton>
-          <span className="text-xs text-muted">
-            Requester: <span className="font-mono">{identity?.subject}</span> ({identity?.role})
-            {identity?.mfa ? ' · MFA' : ' · sem MFA'}
-          </span>
-        </div>
-        {approval ? (
-          <div className="mt-3 rounded-xl border border-edge bg-panel-2/60 p-3 text-sm">
-            <p className="flex flex-wrap items-center gap-2">
-              <Badge tone={fourEyesReady(approval) ? 'ok' : approval.status === 'pending' ? 'warn' : 'danger'}>
-                {fourEyesReady(approval) ? '4 OLHOS ✓' : approval.status === 'pending' ? 'PENDING — aguarda 2.º aprovador' : '4 OLHOS INCOMPLETO'}
-              </Badge>
-              <span className="font-mono text-xs text-muted">{approval.id}</span>
-              <span className="text-xs text-muted">{fmtMs(approval.created_at_ms)}</span>
-            </p>
-            <p className="mt-2 text-xs text-slate-300">
-              Requester: {approval.requester_subject}
-              {approval.confirmer_subject ? ` · Confirmado por: ${approval.confirmer_subject} (${approval.confirmer_role ?? ''})` : ' · sem confirmação'}
-            </p>
-          </div>
-        ) : (
-          <p className="mt-3 text-xs text-muted">
-            Sem aprovação registada nesta sessão. Contra-ofensiva sem 4 olhos confirmado é recusada pela API.
-          </p>
-        )}
-
-        {/* Fila do 2.º aprovador */}
-        <div className="mt-4 border-t border-edge pt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-bold">Fila de aprovações pendentes (2.º aprovador)</h3>
-            {!sim ? (
-              <GhostButton type="button" onClick={() => void loadQueue()} disabled={loadingQueue}>
-                {loadingQueue ? 'A atualizar…' : 'Atualizar fila'}
-              </GhostButton>
-            ) : null}
-          </div>
-          {loadingQueue ? <Spinner label="A carregar fila…" /> : null}
-          {!loadingQueue && pendingQueue.length === 0 ? (
-            <p className="mt-2 text-xs text-muted">Sem pedidos pendentes neste tenant.</p>
-          ) : (
-            <div className="mt-2 space-y-2">
-              {pendingQueue.map((ap) => {
-                const isMine = identity ? ap.requester_subject === identity.subject : false
-                return (
-                  <div key={ap.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-edge bg-panel-2/60 p-3 text-sm">
-                    <Badge tone="warn">PENDING</Badge>
-                    <span className="font-mono text-xs">{ap.id}</span>
-                    <span className="text-xs text-slate-300">{ap.action_type} → {ap.target}{ap.case_id ? ` · ${ap.case_id}` : ''}</span>
-                    <span className="text-xs text-muted">requester: <span className="font-mono">{ap.requester_subject}</span></span>
-                    <span className="ml-auto flex items-center gap-2">
-                      {isMine && !sim ? (
-                        <span className="text-[11px] text-warn">és o requester — não podes confirmar</span>
-                      ) : null}
-                      <PrimaryButton
-                        type="button"
-                        disabled={busy === `confirm:${ap.id}` || (!sim && isMine)}
-                        onClick={() => void confirmApproval(ap)}
-                        title={isMine && !sim ? 'Auto-aprovação recusada pelo servidor (403)' : 'Confirmar como 2.º aprovador'}
-                      >
-                        {busy === `confirm:${ap.id}` ? 'A confirmar…' : sim ? 'Confirmar como 2.º aprovador (sim)' : 'Confirmar (2.º aprovador)'}
-                      </PrimaryButton>
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      </Panel>
-
-      <Panel
-        title="Token de autorização legal (Ed25519) + scope_allowlist"
-        subtitle="POST /api/v1/legal/tokens — vinculado a caso, janela temporal, jurisdição, técnicas e allowlist estrita de alvos."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field label="Jurisdição" htmlFor="lt-jurisdiction">
-            <Select id="lt-jurisdiction" value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}>
-              <option value="RGPD">RGPD</option>
-              <option value="LGPD">LGPD</option>
-              <option value="NIS2">NIS2</option>
-              <option value="CCPA">CCPA/CPRA</option>
-              <option value="outro">Outro</option>
-            </Select>
-          </Field>
-          <Field label="TTL (segundos)" htmlFor="lt-ttl">
-            <TextInput id="lt-ttl" value={ttlSeconds} onChange={(e) => setTtlSeconds(e.target.value)} inputMode="numeric" />
-          </Field>
-          <Field label="Técnicas permitidas (uma por linha/vírgula)" htmlFor="lt-techniques">
-            <TextInput id="lt-techniques" value={techniquesText} onChange={(e) => setTechniquesText(e.target.value)} />
-          </Field>
-          <Field label="scope_allowlist (IPs/CIDRs, um por linha/vírgula)" htmlFor="lt-scope">
-            <TextInput id="lt-scope" value={scopeText} onChange={(e) => setScopeText(e.target.value)} />
-          </Field>
-        </div>
-        <p className="mt-2 text-xs text-muted">
-          Técnicas reconhecidas: {techniques.length > 0 ? techniques.join(', ') : '—'} · âmbito:{' '}
-          {scope.length > 0 ? scope.join(', ') : '— (obrigatório e estrito)'}
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <PrimaryButton type="button" onClick={() => void issueToken()} disabled={busy === 'token'}>
-            {busy === 'token' ? 'A emitir…' : 'Emitir token legal'}
-          </PrimaryButton>
-          <PrimaryButton type="button" onClick={() => void dispatch()} disabled={busy === 'dispatch'}>
-            {busy === 'dispatch' ? 'A despachar…' : `Despachar ação (${actionType})`}
-          </PrimaryButton>
-        </div>
-        {needsLegal ? (
-          <div className="mt-3">
-            <Field label="…ou colar token legal já emitido (upload/emissão externa)" htmlFor="lt-paste">
-              <TextInput id="lt-paste" value={pastToken} onChange={(e) => setPastToken(e.target.value)} placeholder="base64url(payload).base64url(assinatura)" />
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <Panel
+          title="Fluxo human-in-the-loop — aprovação dupla (4 olhos)"
+          subtitle="Etapa 1: pedido pending. Etapa 2: 2.º utilizador com MFA confirma."
+          actions={sim ? <SimulationTag /> : undefined}
+          className="xl:col-span-4"
+        >
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Field label="Tipo de ação" htmlFor="ctr-action">
+              <Select id="ctr-action" value={actionType} onChange={(e) => setActionType(e.target.value)}>
+                <optgroup label="Contra-ofensiva (Gate Jurídico)">
+                  {COUNTER_TECHNIQUES.map((a) => <option key={a} value={a}>{a}</option>)}
+                </optgroup>
+                <optgroup label="Contenção interna">
+                  {CONTAINMENT_ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
+                </optgroup>
+              </Select>
+            </Field>
+            <Field label="Alvo" htmlFor="ctr-target">
+              <TextInput id="ctr-target" value={target} onChange={(e) => setTarget(e.target.value)} />
+            </Field>
+            <Field label="Caso legal (case_id)" htmlFor="ctr-case">
+              <TextInput id="ctr-case" value={caseId} onChange={(e) => setCaseId(e.target.value)} />
             </Field>
           </div>
-        ) : null}
-        {claims ? (
-          <div className="mt-3 rounded-xl border border-edge bg-panel-2/60 p-3 text-sm">
-            <p className="flex flex-wrap items-center gap-2">
-              <Badge tone={claimsExpired ? 'danger' : 'ok'}>{claimsExpired ? 'TOKEN EXPIRADO' : 'TOKEN VÁLIDO'}</Badge>
-              <span className="font-mono text-xs">{claims.token_id}</span>
-              <span className="text-xs text-muted">caso {claims.case_id} · {claims.jurisdiction}</span>
-            </p>
-            <p className="mt-2 text-xs text-slate-300">
-              Janela: {fmtMs(claims.not_before_ms)} → {fmtMs(claims.expires_at_ms)}
-              <br />Técnicas: {claims.techniques.join(', ')}
-              <br />Âmbito: {claims.scope_allowlist.join(', ')}
-            </p>
-            {issued ? (
-              <p className="mt-2 break-all font-mono text-[10px] text-muted" title={issued.token}>
-                token: {issued.token.slice(0, 80)}…
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <PrimaryButton type="button" onClick={() => void createApproval()} disabled={busy === 'approval'}>
+              {busy === 'approval' ? 'A registar…' : '1) Criar pedido (pending)'}
+            </PrimaryButton>
+            <span className="text-[11px] text-muted">
+              Requester: <span className="font-mono">{identity?.subject}</span> ({identity?.role})
+              {identity?.mfa ? ' · MFA' : ' · sem MFA'}
+            </span>
+          </div>
+          {approval ? (
+            <div className="mt-2.5 rounded-xl border border-edge bg-panel-2/60 p-2.5 text-xs">
+              <p className="flex flex-wrap items-center gap-1.5">
+                <Badge tone={fourEyesReady(approval) ? 'ok' : approval.status === 'pending' ? 'warn' : 'danger'}>
+                  {fourEyesReady(approval) ? '4 OLHOS ✓' : approval.status === 'pending' ? 'PENDING — aguarda 2.º aprovador' : '4 OLHOS INCOMPLETO'}
+                </Badge>
+                <span className="font-mono text-[11px] text-muted">{approval.id}</span>
+                <span className="text-[11px] text-muted">{fmtMs(approval.created_at_ms)}</span>
               </p>
-            ) : null}
-          </div>
-        ) : (
-          <p className="mt-3 text-xs text-muted">Nenhum token emitido nesta sessão.</p>
-        )}
-      </Panel>
-
-      <Panel
-        title="Ledger de Reversibilidade (tempo real)"
-        subtitle="GET /api/v1/actions/pending — ações registadas no Core com plano de rollback e TTL."
-        actions={
-          sim ? <SimulationTag /> : (
-            <GhostButton type="button" onClick={() => void reloadLedger()} disabled={loadingLedger}>
-              {loadingLedger ? 'A atualizar…' : 'Atualizar'}
-            </GhostButton>
-          )
-        }
-      >
-        {loadingLedger ? <Spinner label="A carregar ledger…" /> : null}
-        {ledger.length === 0 && !loadingLedger ? (
-          <EmptyState
-            title="Ledger vazio"
-            hint="Sem ações registadas para este tenant. Despacha uma ação acima (auto_contain) para a veres aqui."
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="text-xs uppercase text-muted">
-                <tr>
-                  <th className="pb-2 pr-3">Ação</th>
-                  <th className="pb-2 pr-3">Alvo</th>
-                  <th className="pb-2 pr-3">Caso</th>
-                  <th className="pb-2 pr-3">Expira</th>
-                  <th className="pb-2 pr-3">Estado</th>
-                  <th className="pb-2">Rollback</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ledger.map((a) => (
-                  <tr key={a.action_id} className="border-t border-edge/60">
-                    <td className="py-2 pr-3">
-                      <span className="font-mono text-xs text-accent">{a.action_id}</span>
-                      <span className="block text-xs">{a.action_type}</span>
-                    </td>
-                    <td className="py-2 pr-3 font-mono text-xs">{a.target}</td>
-                    <td className="py-2 pr-3 font-mono text-xs">{a.case_id ?? '—'}</td>
-                    <td className="py-2 pr-3 text-xs text-muted">
-                      {a.expires_at_ms <= nowMs ? 'expirada' : fmtMs(a.expires_at_ms)}
-                    </td>
-                    <td className="py-2 pr-3">
-                      <Badge tone={a.rolled_back ? 'warn' : 'ok'}>{a.rolled_back ? 'revertida' : 'ativa'}</Badge>
-                    </td>
-                    <td className="py-2">
-                      <GhostButton
-                        type="button"
-                        disabled={a.rolled_back || busy === 'kill'}
-                        onClick={() => void killSwitch({ action_id: a.action_id, reason: ksReason })}
-                      >
-                        Reverter
-                      </GhostButton>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      <Panel
-        title="Rollback / Kill-Switch Imediato"
-        subtitle="Revoga token(s) do caso e chama RollbackAction no Core. Um clique (com confirmação) reverte as contenções."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        <div className="rounded-xl border border-danger/50 bg-danger/10 p-4">
-          <div className="grid gap-3 md:grid-cols-[2fr_1fr]">
-            <Field label="Motivo auditado do kill-switch" htmlFor="ks-reason">
-              <TextInput id="ks-reason" value={ksReason} onChange={(e) => setKsReason(e.target.value)} />
-            </Field>
-            <div className="flex items-end gap-2">
-              <DangerButton
-                type="button"
-                disabled={busy === 'kill' || activeLedger.length === 0}
-                onClick={() => setConfirmKill(true)}
-              >
-                {busy === 'kill' ? 'A reverter…' : 'KILL-SWITCH'}
-              </DangerButton>
+              <p className="mt-1.5 text-[11px] text-slate-300">
+                Requester: {approval.requester_subject}
+                {approval.confirmer_subject ? ` · Confirmado por: ${approval.confirmer_subject} (${approval.confirmer_role ?? ''})` : ' · sem confirmação'}
+              </p>
             </div>
-          </div>
-          <p className="mt-2 text-xs text-muted">
-            {activeLedger.length} ação(ões) ativa(s) · caso atual: <span className="font-mono">{caseId || '—'}</span>
-            {claims ? <> · token <span className="font-mono">{claims.token_id}</span></> : null}
-          </p>
-          {confirmKill ? (
-            <div className="mt-3 flex flex-wrap items-center gap-2" role="alert">
-              <span className="text-sm font-bold text-danger">
-                Confirmar reversão imediata do caso {caseId || '(sem caso)'}?
-              </span>
-              <DangerButton
-                type="button"
-                disabled={busy === 'kill'}
-                onClick={() => void killSwitch({
-                  case_id: caseId.trim() || undefined,
-                  token_id: claims?.token_id,
-                  reason: ksReason,
+          ) : (
+            <p className="mt-2 text-[11px] text-muted">
+              Sem aprovação registada nesta sessão. Contra-ofensiva sem 4 olhos confirmado é recusada pela API.
+            </p>
+          )}
+
+          {/* Fila do 2.º aprovador */}
+          <div className="mt-2.5 border-t border-edge pt-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-xs font-bold">Fila de aprovações pendentes (2.º aprovador)</h3>
+              {!sim ? (
+                <GhostButton type="button" onClick={() => void loadQueue()} disabled={loadingQueue}>
+                  {loadingQueue ? 'A atualizar…' : 'Atualizar fila'}
+                </GhostButton>
+              ) : null}
+            </div>
+            {loadingQueue ? <Spinner label="A carregar fila…" /> : null}
+            {!loadingQueue && pendingQueue.length === 0 ? (
+              <p className="mt-1.5 text-[11px] text-muted">Sem pedidos pendentes neste tenant.</p>
+            ) : (
+              <div className="mt-2 max-h-28 space-y-1.5 overflow-y-auto pr-1">
+                {pendingQueue.map((ap) => {
+                  const isMine = identity ? ap.requester_subject === identity.subject : false
+                  return (
+                    <div key={ap.id} className="flex flex-wrap items-center gap-1.5 rounded-xl border border-edge bg-panel-2/60 p-2 text-xs">
+                      <Badge tone="warn">PENDING</Badge>
+                      <span className="font-mono text-[11px]">{ap.id}</span>
+                      <span className="text-[11px] text-slate-300">{ap.action_type} → {ap.target}{ap.case_id ? ` · ${ap.case_id}` : ''}</span>
+                      <span className="ml-auto flex items-center gap-1.5">
+                        {isMine && !sim ? (
+                          <span className="text-[10px] text-warn">requester</span>
+                        ) : null}
+                        <PrimaryButton
+                          type="button"
+                          disabled={busy === `confirm:${ap.id}` || (!sim && isMine)}
+                          onClick={() => void confirmApproval(ap)}
+                          title={isMine && !sim ? 'Auto-aprovação recusada pelo servidor (403)' : 'Confirmar como 2.º aprovador'}
+                        >
+                          {busy === `confirm:${ap.id}` ? 'A confirmar…' : sim ? 'Confirmar (sim)' : 'Confirmar (2.º)'}
+                        </PrimaryButton>
+                      </span>
+                    </div>
+                  )
                 })}
-              >
-                Sim, reverter tudo
-              </DangerButton>
-              <GhostButton type="button" onClick={() => setConfirmKill(false)}>
-                Cancelar
-              </GhostButton>
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        <Panel
+          title="Token de autorização legal (Ed25519) + scope_allowlist"
+          subtitle="POST /api/v1/legal/tokens — caso, janela temporal, jurisdição e allowlist."
+          actions={sim ? <SimulationTag /> : undefined}
+          className="xl:col-span-4"
+        >
+          <div className="grid gap-2 grid-cols-2">
+            <Field label="Jurisdição" htmlFor="lt-jurisdiction">
+              <Select id="lt-jurisdiction" value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}>
+                <option value="RGPD">RGPD</option>
+                <option value="LGPD">LGPD</option>
+                <option value="NIS2">NIS2</option>
+                <option value="CCPA">CCPA/CPRA</option>
+                <option value="outro">Outro</option>
+              </Select>
+            </Field>
+            <Field label="TTL (segundos)" htmlFor="lt-ttl">
+              <TextInput id="lt-ttl" value={ttlSeconds} onChange={(e) => setTtlSeconds(e.target.value)} inputMode="numeric" />
+            </Field>
+            <Field label="Técnicas permitidas" htmlFor="lt-techniques">
+              <TextInput id="lt-techniques" value={techniquesText} onChange={(e) => setTechniquesText(e.target.value)} />
+            </Field>
+            <Field label="scope_allowlist (IPs/CIDRs)" htmlFor="lt-scope">
+              <TextInput id="lt-scope" value={scopeText} onChange={(e) => setScopeText(e.target.value)} />
+            </Field>
+          </div>
+          <p className="mt-1.5 text-[11px] text-muted">
+            Técnicas: {techniques.length > 0 ? techniques.join(', ') : '—'} · âmbito:{' '}
+            {scope.length > 0 ? scope.join(', ') : '— (obrigatório)'}
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
+            <PrimaryButton type="button" onClick={() => void issueToken()} disabled={busy === 'token'}>
+              {busy === 'token' ? 'A emitir…' : 'Emitir token legal'}
+            </PrimaryButton>
+            <PrimaryButton type="button" onClick={() => void dispatch()} disabled={busy === 'dispatch'}>
+              {busy === 'dispatch' ? 'A despachar…' : `Despachar ação (${actionType})`}
+            </PrimaryButton>
+          </div>
+          {needsLegal ? (
+            <div className="mt-2.5">
+              <Field label="…ou colar token legal já emitido (upload/emissão externa)" htmlFor="lt-paste">
+                <TextInput id="lt-paste" value={pastToken} onChange={(e) => setPastToken(e.target.value)} placeholder="base64url(payload).base64url(assinatura)" />
+              </Field>
             </div>
           ) : null}
+          {claims ? (
+            <div className="mt-2.5 rounded-xl border border-edge bg-panel-2/60 p-2.5 text-xs">
+              <p className="flex flex-wrap items-center gap-1.5">
+                <Badge tone={claimsExpired ? 'danger' : 'ok'}>{claimsExpired ? 'TOKEN EXPIRADO' : 'TOKEN VÁLIDO'}</Badge>
+                <span className="font-mono text-[11px]">{claims.token_id}</span>
+                <span className="text-[11px] text-muted">caso {claims.case_id} · {claims.jurisdiction}</span>
+              </p>
+              <p className="mt-1 text-[11px] text-slate-300">
+                Janela: {fmtMs(claims.not_before_ms)} → {fmtMs(claims.expires_at_ms)}
+              </p>
+              {issued ? (
+                <p className="mt-1 truncate font-mono text-[10px] text-muted" title={issued.token}>
+                  token: {issued.token.slice(0, 64)}…
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <p className="mt-2 text-[11px] text-muted">Nenhum token emitido nesta sessão.</p>
+          )}
+        </Panel>
+
+        <div className="flex flex-col gap-3 md:col-span-2 xl:col-span-4">
+          <Panel
+            title="Ledger de Reversibilidade (tempo real)"
+            subtitle="GET /api/v1/actions/pending — plano de rollback e TTL."
+            actions={
+              sim ? <SimulationTag /> : (
+                <GhostButton type="button" onClick={() => void reloadLedger()} disabled={loadingLedger}>
+                  {loadingLedger ? 'A atualizar…' : 'Atualizar'}
+                </GhostButton>
+              )
+            }
+          >
+            {loadingLedger ? <Spinner label="A carregar ledger…" /> : null}
+            {ledger.length === 0 && !loadingLedger ? (
+              <EmptyState
+                title="Ledger vazio"
+                hint="Sem ações registadas para este tenant. Despacha uma ação ao lado."
+              />
+            ) : (
+              <div className="max-h-40 overflow-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-panel/90 text-[10px] uppercase text-muted">
+                    <tr>
+                      <th className="pb-1.5 pr-2">Ação</th>
+                      <th className="pb-1.5 pr-2">Alvo</th>
+                      <th className="pb-1.5 pr-2">Estado</th>
+                      <th className="pb-1.5">Rollback</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ledger.map((a) => (
+                      <tr key={a.action_id} className="border-t border-edge/60">
+                        <td className="py-1.5 pr-2">
+                          <span className="font-mono text-[11px] text-accent">{a.action_id}</span>
+                          <span className="block text-[11px]">{a.action_type}</span>
+                        </td>
+                        <td className="py-1.5 pr-2 font-mono text-[11px]">
+                          {a.target}
+                          <span className="block text-[10px] text-muted">
+                            {a.case_id ?? '—'} · {a.expires_at_ms <= nowMs ? 'expirada' : fmtMs(a.expires_at_ms)}
+                          </span>
+                        </td>
+                        <td className="py-1.5 pr-2">
+                          <Badge tone={a.rolled_back ? 'warn' : 'ok'}>{a.rolled_back ? 'revertida' : 'ativa'}</Badge>
+                        </td>
+                        <td className="py-1.5">
+                          <GhostButton
+                            type="button"
+                            disabled={a.rolled_back || busy === 'kill'}
+                            onClick={() => void killSwitch({ action_id: a.action_id, reason: ksReason })}
+                          >
+                            Reverter
+                          </GhostButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Rollback / Kill-Switch Imediato"
+            subtitle="Revoga token(s) do caso e chama RollbackAction no Core."
+            actions={sim ? <SimulationTag /> : undefined}
+          >
+            <div className="rounded-xl border border-danger/50 bg-danger/10 p-3">
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-40 flex-1">
+                  <Field label="Motivo auditado do kill-switch" htmlFor="ks-reason">
+                    <TextInput id="ks-reason" value={ksReason} onChange={(e) => setKsReason(e.target.value)} />
+                  </Field>
+                </div>
+                <DangerButton
+                  type="button"
+                  disabled={busy === 'kill' || activeLedger.length === 0}
+                  onClick={() => setConfirmKill(true)}
+                >
+                  {busy === 'kill' ? 'A reverter…' : 'KILL-SWITCH'}
+                </DangerButton>
+              </div>
+              <p className="mt-1.5 text-[11px] text-muted">
+                {activeLedger.length} ação(ões) ativa(s) · caso atual: <span className="font-mono">{caseId || '—'}</span>
+                {claims ? <> · token <span className="font-mono">{claims.token_id}</span></> : null}
+              </p>
+              {confirmKill ? (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2" role="alert">
+                  <span className="text-xs font-bold text-danger">
+                    Confirmar reversão imediata do caso {caseId || '(sem caso)'}?
+                  </span>
+                  <DangerButton
+                    type="button"
+                    disabled={busy === 'kill'}
+                    onClick={() => void killSwitch({
+                      case_id: caseId.trim() || undefined,
+                      token_id: claims?.token_id,
+                      reason: ksReason,
+                    })}
+                  >
+                    Sim, reverter tudo
+                  </DangerButton>
+                  <GhostButton type="button" onClick={() => setConfirmKill(false)}>
+                    Cancelar
+                  </GhostButton>
+                </div>
+              ) : null}
+            </div>
+          </Panel>
         </div>
-      </Panel>
+      </div>
     </div>
   )
 }

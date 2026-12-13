@@ -63,7 +63,13 @@ export function IntegrationsScreen() {
   }, [identity, sim])
 
   useEffect(() => {
-    void load()
+    let cancelled = false
+    void (async () => {
+      if (!cancelled) await load()
+    })()
+    return () => {
+      cancelled = true
+    }
   }, [load])
 
   async function create() {
@@ -119,9 +125,9 @@ export function IntegrationsScreen() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-black">Integrações SIEM, SOAR e Alertas</h1>
+        <h1 className="text-lg font-black">Integrações SIEM, SOAR e Alertas</h1>
         {sim ? <SimulationTag /> : null}
         <Badge tone="accent">client_id = {identity?.clientId}</Badge>
         {!sim && !isAdmin ? <Badge tone="warn">apenas admin configura</Badge> : null}
@@ -130,118 +136,122 @@ export function IntegrationsScreen() {
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
       {loading ? <Spinner label="A carregar integrações…" /> : null}
 
-      <Panel title="Conectores configurados" subtitle="SIEM (Syslog/CEF/LEEF), webhooks SOAR/tickets e alertas por severidade mínima." actions={sim ? <SimulationTag /> : undefined}>
-        {items.length === 0 ? (
-          <EmptyState title="Nenhum conector configurado" hint="Cria o primeiro conector abaixo." />
-        ) : (
-          <ul className="space-y-2">
-            {items.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-edge bg-panel-2/50 px-3 py-2 text-sm">
-                <span className="font-bold text-slate-100">{c.name}</span>
-                <Badge tone="accent">{c.kind}</Badge>
-                <Badge tone={c.enabled ? 'ok' : 'neutral'}>{c.enabled ? 'ativo' : 'inativo'}</Badge>
-                <span className="text-xs text-muted">min_severity={c.min_severity}{c.has_secret ? ' · segredo guardado' : ''}</span>
-                {c.url ? <span className="max-w-full truncate font-mono text-[11px] text-muted">{c.url}</span> : null}
-                <span className="ml-auto flex gap-2">
-                  <GhostButton type="button" onClick={() => void testConnection(c.id)} disabled={testingId === c.id || sim}>
-                    {testingId === c.id ? 'A testar…' : 'Testar conexão'}
-                  </GhostButton>
-                  <GhostButton type="button" onClick={() => void remove(c.id)} disabled={sim}>Remover</GhostButton>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
-
-      {isAdmin ? (
-        <Panel title="Novo conector" subtitle="Webhooks assinados (HMAC-SHA256) para SOARs/tickets; Syslog/CEF/LEEF para SIEM; alertas por severidade mínima." actions={sim ? <SimulationTag /> : undefined}>
-          <div className="grid gap-3 md:grid-cols-2">
-            <Field label="Nome" htmlFor="int-name">
-              <TextInput id="int-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="XSOAR prod" />
-            </Field>
-            <Field label="Tipo" htmlFor="int-kind">
-              <Select id="int-kind" value={kind} onChange={(e) => setKind(e.target.value as IntegrationKind)}>
-                {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
-              </Select>
-            </Field>
-            {kind === 'email' ? (
-              <>
-                <Field label="SMTP host" htmlFor="int-smtp-host">
-                  <TextInput id="int-smtp-host" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="smtp.corp" />
-                </Field>
-                <Field label="Destinatários (vírgulas)" htmlFor="int-smtp-to">
-                  <TextInput id="int-smtp-to" value={smtpTo} onChange={(e) => setSmtpTo(e.target.value)} placeholder="soc@corp,oncall@corp" />
-                </Field>
-              </>
-            ) : (
-              <Field label="URL (https)" htmlFor="int-url">
-                <TextInput id="int-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://exfil.corp/hook" />
-              </Field>
-            )}
-            <Field label="Severidade mínima (0 INFO, 1 WARNING, 2 CRITICAL)" htmlFor="int-minsev">
-              <Select id="int-minsev" value={String(minSev)} onChange={(e) => setMinSev(Number(e.target.value))}>
-                <option value="0">0 — INFO</option>
-                <option value="1">1 — WARNING</option>
-                <option value="2">2 — CRITICAL</option>
-              </Select>
-            </Field>
-            <Field label="Tipos de evento (vírgulas: incident.created, incident.updated, audit, test)" htmlFor="int-events">
-              <TextInput id="int-events" value={events} onChange={(e) => setEvents(e.target.value)} />
-            </Field>
-            <Field label="Segredo (webhook HMAC / SMTP password) — guardado cifrado" htmlFor="int-secret">
-              <TextInput id="int-secret" value={secret} onChange={(e) => setSecret(e.target.value)} />
-            </Field>
-            <div className="flex flex-wrap items-end gap-2 md:col-span-2">
-              <PrimaryButton type="button" onClick={() => void create()} disabled={saving || !name.trim() || (!url.trim() && kind !== 'email')}>
-                {saving ? 'A guardar…' : 'Criar conector'}
-              </PrimaryButton>
-            </div>
-          </div>
-        </Panel>
-      ) : null}
-
-      <Panel title="Histórico de entregas" subtitle="Tentativas dos últimos envios (estatus queued|delivered|failed|dead_letter)." actions={sim ? <SimulationTag /> : undefined}>
-        {deliveries.length === 0 ? (
-          <EmptyState title="Sem entregas registadas" hint="O histórico aparece depois de criar e testar um conector." />
-        ) : (
-          <table className="w-full text-left border-collapse border border-edge text-xs text-muted">
-            <thead><tr><th className="pb-2">Evento</th><th className="pb-2">Conector</th><th className="pb-2">Status</th><th className="pb-2">Tentativas</th><th className="pb-2">HTTP</th><th className="pb-2">Erro</th></tr></thead>
-            <tbody className="divide-y divide-edge">
-              {deliveries.map((d) => (
-                <tr key={d.id} className="bg-panel-2/30 hover:bg-panel-2/50">
-                  <td className="py-2 font-mono text-[11px]">{d.event_type}</td>
-                  <td className="py-2 font-mono text-[11px]">{d.connector_id}</td>
-                  <td className="py-2"><Badge tone={statusTone(d.status)}>{d.status}</Badge></td>
-                  <td className="py-2">{d.attempts}</td>
-                  <td className="py-2">{d.http_status ?? '-'}</td>
-                  <td className="py-2">{d.error ?? '-'}</td>
-                </tr>
+      <div className="grid gap-3 xl:grid-cols-2">
+        <Panel title="Conectores configurados" subtitle="SIEM (Syslog/CEF/LEEF), webhooks SOAR/tickets e alertas por severidade mínima." actions={sim ? <SimulationTag /> : undefined}>
+          {items.length === 0 ? (
+            <EmptyState title="Nenhum conector configurado" hint="Cria o primeiro conector ao lado." />
+          ) : (
+            <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+              {items.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-edge bg-panel-2/50 px-3 py-2 text-xs">
+                  <span className="font-bold text-slate-100">{c.name}</span>
+                  <Badge tone="accent">{c.kind}</Badge>
+                  <Badge tone={c.enabled ? 'ok' : 'neutral'}>{c.enabled ? 'ativo' : 'inativo'}</Badge>
+                  <span className="text-[11px] text-muted">min_sev={c.min_severity}{c.has_secret ? ' · segredo' : ''}</span>
+                  {c.url ? <span className="max-w-48 truncate font-mono text-[11px] text-muted">{c.url}</span> : null}
+                  <span className="ml-auto flex gap-1.5">
+                    <GhostButton type="button" onClick={() => void testConnection(c.id)} disabled={testingId === c.id || sim}>
+                      {testingId === c.id ? 'A testar…' : 'Testar conexão'}
+                    </GhostButton>
+                    <GhostButton type="button" onClick={() => void remove(c.id)} disabled={sim}>Remover</GhostButton>
+                  </span>
+                </li>
               ))}
-            </tbody>
-          </table>
-        )}
-      </Panel>
+            </ul>
+          )}
+        </Panel>
 
-      <Panel title="Dead Letter Queue" subtitle="Mensagens esgotadas (após 5 tentativas). Falhas permanentes não são descartadas silenciosamente." actions={sim ? <SimulationTag /> : undefined}>
-        {deadLetters.length === 0 ? (
-          <EmptyState title="DLQ vazia" hint="Falhas definitivas aparecem aqui." />
-        ) : (
-          <ul className="space-y-2">
-            {deadLetters.map((d) => (
-              <li key={d.id} className="flex items-center justify-between rounded-xl border border-danger/50 bg-danger/10 px-3 py-2 text-sm">
-                <div>
-                  <span className="font-bold text-danger">{d.event_type}</span> <span className="text-xs muted">{d.connector_id}</span>
-                  <p className="mt-1 text-xs text-muted">{d.error ?? 'sem erro registado'}</p>
-                </div>
-                <span className="text-xs font-mono text-muted">{d.attempts} tentativas · {new Date(d.created_at_ms).toLocaleString()}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Panel>
+        {isAdmin ? (
+          <Panel title="Novo conector" subtitle="Webhooks assinados (HMAC-SHA256); Syslog/CEF/LEEF para SIEM; alertas." actions={sim ? <SimulationTag /> : undefined}>
+            <div className="grid gap-2 md:grid-cols-2">
+              <Field label="Nome" htmlFor="int-name">
+                <TextInput id="int-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="XSOAR prod" />
+              </Field>
+              <Field label="Tipo" htmlFor="int-kind">
+                <Select id="int-kind" value={kind} onChange={(e) => setKind(e.target.value as IntegrationKind)}>
+                  {KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+                </Select>
+              </Field>
+              {kind === 'email' ? (
+                <>
+                  <Field label="SMTP host" htmlFor="int-smtp-host">
+                    <TextInput id="int-smtp-host" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="smtp.corp" />
+                  </Field>
+                  <Field label="Destinatários (vírgulas)" htmlFor="int-smtp-to">
+                    <TextInput id="int-smtp-to" value={smtpTo} onChange={(e) => setSmtpTo(e.target.value)} placeholder="soc@corp,oncall@corp" />
+                  </Field>
+                </>
+              ) : (
+                <Field label="URL (https)" htmlFor="int-url">
+                  <TextInput id="int-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://exfil.corp/hook" />
+                </Field>
+              )}
+              <Field label="Severidade mínima" htmlFor="int-minsev">
+                <Select id="int-minsev" value={String(minSev)} onChange={(e) => setMinSev(Number(e.target.value))}>
+                  <option value="0">0 — INFO</option>
+                  <option value="1">1 — WARNING</option>
+                  <option value="2">2 — CRITICAL</option>
+                </Select>
+              </Field>
+              <Field label="Tipos de evento" htmlFor="int-events">
+                <TextInput id="int-events" value={events} onChange={(e) => setEvents(e.target.value)} />
+              </Field>
+              <Field label="Segredo (HMAC / SMTP)" htmlFor="int-secret">
+                <TextInput id="int-secret" value={secret} onChange={(e) => setSecret(e.target.value)} />
+              </Field>
+              <div className="flex flex-wrap items-end gap-2 md:col-span-2">
+                <PrimaryButton type="button" onClick={() => void create()} disabled={saving || !name.trim() || (!url.trim() && kind !== 'email')}>
+                  {saving ? 'A guardar…' : 'Criar conector'}
+                </PrimaryButton>
+              </div>
+            </div>
+          </Panel>
+        ) : null}
 
-      <p className="mt-2 text-[11px] text-muted">
+        <Panel title="Histórico de entregas" subtitle="Tentativas dos últimos envios (queued|delivered|failed|dead_letter)." actions={sim ? <SimulationTag /> : undefined}>
+          {deliveries.length === 0 ? (
+            <EmptyState title="Sem entregas registadas" hint="O histórico aparece depois de criar e testar um conector." />
+          ) : (
+            <div className="max-h-40 overflow-auto">
+              <table className="w-full text-left border-collapse border border-edge text-xs text-muted">
+                <thead><tr><th className="pb-1.5">Evento</th><th className="pb-1.5">Conector</th><th className="pb-1.5">Status</th><th className="pb-1.5">Tent.</th><th className="pb-1.5">HTTP</th><th className="pb-1.5">Erro</th></tr></thead>
+                <tbody className="divide-y divide-edge">
+                  {deliveries.map((d) => (
+                    <tr key={d.id} className="bg-panel-2/30 hover:bg-panel-2/50">
+                      <td className="py-1.5 font-mono text-[11px]">{d.event_type}</td>
+                      <td className="py-1.5 font-mono text-[11px]">{d.connector_id}</td>
+                      <td className="py-1.5"><Badge tone={statusTone(d.status)}>{d.status}</Badge></td>
+                      <td className="py-1.5">{d.attempts}</td>
+                      <td className="py-1.5">{d.http_status ?? '-'}</td>
+                      <td className="py-1.5">{d.error ?? '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Dead Letter Queue" subtitle="Mensagens esgotadas (após 5 tentativas)." actions={sim ? <SimulationTag /> : undefined}>
+          {deadLetters.length === 0 ? (
+            <EmptyState title="DLQ vazia" hint="Falhas definitivas aparecem aqui." />
+          ) : (
+            <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+              {deadLetters.map((d) => (
+                <li key={d.id} className="flex items-center justify-between rounded-xl border border-danger/50 bg-danger/10 px-3 py-2 text-xs">
+                  <div>
+                    <span className="font-bold text-danger">{d.event_type}</span> <span className="text-xs muted">{d.connector_id}</span>
+                    <p className="mt-0.5 text-[11px] text-muted">{d.error ?? 'sem erro registado'}</p>
+                  </div>
+                  <span className="text-[11px] font-mono text-muted">{d.attempts} tentativas · {new Date(d.created_at_ms).toLocaleString()}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+
+      <p className="text-[11px] text-muted">
         {sim ? 'Modo SIMULAÇÃO: nada é enviado ao Control Plane. Os conetores são mantidos apenas na sessão.' : 'Os segredos (webhook HMAC / SMTP password) são cifrados em repouso e nunca devolvidos na resposta HTTP.'}
       </p>
     </div>

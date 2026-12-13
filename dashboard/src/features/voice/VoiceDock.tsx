@@ -94,22 +94,41 @@ export function VoiceDock(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voice.startListening, voice.stopListening, voice.sendTranscript, voice.toggleMute, voice.setLang])
 
-  // Amplitude visual derivada do estado REAL (sem microfone extra):
-  // ao ouvir, pulsa com a atividade da transcrição; ao falar, com o estado.
+  // Amplitude visual derivada do estado REAL:
+  // ao ouvir: usa RMS real do microfone (AnalyserNode) ou atividade da transcrição;
+  // ao falar: cadência silábica + picos de SpeechSynthesis.onboundary.
+  const syllablePulseRef = useRef(0)
+  useEffect(() => {
+    const onSyllable = () => {
+      syllablePulseRef.current = 0.42
+    }
+    window.addEventListener('dream-voice-syllable', onSyllable)
+    return () => window.removeEventListener('dream-voice-syllable', onSyllable)
+  }, [])
+
   useEffect(() => {
     if (state !== 'listening' && state !== 'speaking') {
       voiceUiStore.setAmplitude(0)
       return
     }
     const id = window.setInterval(() => {
-      const base = state === 'listening' ? 0.35 + Math.min(0.5, transcript.length / 160) : 0.55
-      voiceUiStore.setAmplitude(Math.max(0.08, base * (0.75 + Math.random() * 0.35)))
-    }, 140)
+      const t = performance.now()
+      if (state === 'listening') {
+        const mic = voice.inputLevel
+        const base = mic > 0.03 ? mic : 0.34 + Math.min(0.45, transcript.length / 120)
+        const wave = 0.8 + 0.25 * Math.sin(t * 0.012)
+        voiceUiStore.setAmplitude(Math.max(0.12, Math.min(1, base * wave)))
+      } else {
+        syllablePulseRef.current *= 0.72
+        const cadence = 0.48 + 0.32 * Math.abs(Math.sin(t * 0.011)) + syllablePulseRef.current
+        voiceUiStore.setAmplitude(Math.max(0.18, Math.min(1, cadence)))
+      }
+    }, 65)
     return () => {
       window.clearInterval(id)
       voiceUiStore.setAmplitude(0)
     }
-  }, [state, transcript])
+  }, [state, transcript, voice.inputLevel])
 
   // Alertas falados automáticos do stream (opt-in): CRITICAL ou canary_hit.
   useEffect(() => {

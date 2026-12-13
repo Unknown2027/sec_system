@@ -1,67 +1,97 @@
 /**
- * VoiceSubtitles — legendas flutuantes por cima da barra de abas (centradas).
- * "Ouvi: <transcrição>" aparece letra a letra; "Resposta: <texto>".
- * Surgem ao ouvir/falar e desaparecem 7s depois do fim. aria-live polite.
+ * VoiceSubtitles — legendas flutuantes (.fcf-subtitles) acima da barra de abas.
+ * Mostra também legendas do Briefing falado quando `briefingText` está ativo.
  */
 import { useEffect, useState } from 'react'
 import { useVoiceUi } from './voiceUiStore'
 
-export function VoiceSubtitles() {
+export function VoiceSubtitles({ briefingText }: { briefingText?: string | null } = {}) {
   const voice = useVoiceUi()
-  const [visible, setVisible] = useState(false)
-  const [typed, setTyped] = useState('')
-  const active = voice.state === 'listen' || voice.state === 'speak' || voice.state === 'proc'
+  const [holdVisible, setHoldVisible] = useState(false)
+  const [typedState, setTypedState] = useState({ source: '', text: '' })
+  const phase =
+    briefingText || voice.briefingActive || voice.state === 'speak'
+      ? 'speak'
+      : voice.state === 'listen'
+        ? 'listen'
+        : voice.state === 'proc'
+          ? 'proc'
+          : 'idle'
 
-  // Mostrar enquanto ativo; esconder 7s após o fim.
+  const active =
+    Boolean(briefingText) ||
+    voice.briefingActive ||
+    voice.state === 'listen' ||
+    voice.state === 'speak' ||
+    voice.state === 'proc'
+
   useEffect(() => {
     if (active) {
-      setVisible(true)
-      return
+      const onTimer = window.setTimeout(() => setHoldVisible(true), 0)
+      return () => window.clearTimeout(onTimer)
     }
-    if (!visible) return
-    const t = window.setTimeout(() => setVisible(false), 7000)
-    return () => window.clearTimeout(t)
-  }, [active, visible])
+    const offTimer = window.setTimeout(() => setHoldVisible(false), 7000)
+    return () => window.clearTimeout(offTimer)
+  }, [active])
 
-  // Transcrição letra a letra.
   useEffect(() => {
-    setTyped('')
-    if (!voice.transcript) return
+    const t = voice.transcript
+    if (!t) return
     let i = 0
     const id = window.setInterval(() => {
       i += 1
-      setTyped(voice.transcript.slice(0, i))
-      if (i >= voice.transcript.length) window.clearInterval(id)
+      setTypedState({ source: t, text: t.slice(0, i) })
+      if (i >= t.length) window.clearInterval(id)
     }, 24)
     return () => window.clearInterval(id)
   }, [voice.transcript])
 
-  if (!visible || voice.state === 'off') return null
-  if (!voice.transcript && !voice.responseText && !active) return null
+  const typed = typedState.source === voice.transcript ? typedState.text : ''
+
+  const hasVoiceContent =
+    voice.state !== 'off' &&
+    Boolean(voice.transcript || voice.responseText || voice.state === 'listen' || voice.state === 'speak' || voice.state === 'proc')
+
+  const show = (active || holdVisible) && (Boolean(briefingText) || hasVoiceContent)
+
+  if (!show) return null
+
+  const eqBars = (toneClass: string) => (
+    <span className={`fcf-voice-bars mr-2 align-middle ${toneClass}`} aria-hidden="true">
+      <span /><span /><span /><span /><span />
+    </span>
+  )
 
   return (
-    <div
-      className="pointer-events-none fixed inset-x-0 bottom-24 z-40 mx-auto w-[min(92vw,560px)]"
-      aria-live="polite"
-    >
-      <div className="dream-card px-4 py-3 text-center shadow-2xl">
-        {voice.transcript ? (
-          <p className="text-sm text-slate-100">
-            <span className="font-bold text-cyan-200">Ouvi:</span> {typed}
-            <span aria-hidden="true" className="animate-pulse">▍</span>
-          </p>
-        ) : null}
-        {voice.responseText ? (
-          <p className="mt-1 text-sm text-amber-100">
-            <span className="font-bold">Resposta:</span> {voice.responseText}
-          </p>
-        ) : null}
-        {active && !voice.transcript && !voice.responseText ? (
-          <p className="text-sm text-slate-300">
-            {voice.state === 'listen' ? 'A ouvir…' : voice.state === 'proc' ? 'A processar…' : 'A falar…'}
-          </p>
-        ) : null}
-      </div>
+    <div className="fcf-subtitles text-center" data-on="true" data-voice-phase={phase} aria-live="polite">
+      {briefingText ? (
+        <p>
+          {eqBars('text-[#fbbf24]')}
+          <b>Briefing Sentinela:</b> {briefingText}
+        </p>
+      ) : (
+        <>
+          {voice.transcript ? (
+            <p>
+              {phase === 'listen' ? eqBars('text-[#22d3ee]') : null}
+              <b>Ouvi:</b> {typed}
+              <span aria-hidden="true" className="animate-pulse">▍</span>
+            </p>
+          ) : null}
+          {voice.responseText ? (
+            <p className="mt-1">
+              {phase === 'speak' ? eqBars('text-[#fbbf24]') : null}
+              <b>Resposta:</b> {voice.responseText}
+            </p>
+          ) : null}
+          {!voice.transcript && !voice.responseText ? (
+            <p>
+              {voice.state === 'listen' ? eqBars('text-[#22d3ee]') : voice.state === 'speak' ? eqBars('text-[#fbbf24]') : null}
+              {voice.state === 'listen' ? 'A ouvir…' : voice.state === 'proc' ? 'A processar…' : 'A falar…'}
+            </p>
+          ) : null}
+        </>
+      )}
     </div>
   )
 }

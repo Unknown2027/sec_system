@@ -1,124 +1,92 @@
-/* Olho Onírico — variáveis de tema por MODO (data-mode) e HUMOR (data-mood).
-   O corpo (body) recebe data-mode="simulation"|"real" e data-mood=… via
-   useSystemMood. Os componentes de cena (olho/chão) leem estas variáveis;
-   o crossfade REAL↔SIMULAÇÃO é feito por duas camadas de céu com opacity
-   animada (1,4s) — mais barato e fiável do que animar gradientes. */
+/* Olho Onírico / Sentinela — variáveis de tema por MODO (data-mode) e HUMOR (data-mood). */
 
 :root {
   color-scheme: dark;
 
-  /* SIMULAÇÃO (predefinição, noite roxa profunda da referência) */
-  --sky-0: #0b051a;
-  --sky-1: #1a0b33;
-  --sky-horizon: #6b21a8;
-  --floor-base: #0a0416;
-  --accent: #c084fc;
-  --accent-soft: rgba(192, 132, 252, 0.16);
-  --accent-border: rgba(192, 132, 252, 0.35);
-  --card-bg: rgba(10, 5, 26, 0.78);
-  --card-border: rgba(192, 132, 252, 0.28);
-  --glow: rgba(124, 58, 237, 0.35);
+  /* SIMULAÇÃO (predefinição, noite roxa + pôr do sol quente da referência Sentinela) */
+  --sky-0: #08051a;
+  --sky-1: #1a0e3a;
+  --sky-horizon: #c9653f;
+  --floor-base: #0e0722;
+  --accent: #ffb27a;
+  --accent-soft: rgba(255, 178, 122, 0.16);
+  --accent-border: rgba(255, 178, 122, 0.4);
+  --card-bg: rgba(16, 10, 38, 0.82);
+  --card-border: rgba(255, 190, 150, 0.22);
+  --glow: rgba(255, 138, 92, 0.4);
 
   /* Estados */
   --ok: #22d3ee;
   --warn: #fbbf24;
   --danger: #ff5d73;
 
-  --text-hi: #fff7ee;
-  --text-mid: #f3e9d8;
-  --text-lo: #cbb8a6;
+  --text-hi: #f3eaff;
+  --text-mid: #f3eaff;
+  --text-lo: #b9a9d9;
 
-  --radius-card: 22px;
+  --radius-card: 1.625rem;
   --sky-crossfade: 1400ms;
 }
 
 /* REAL: noite azul-ciano */
 body[data-mode='real'] {
   --sky-0: #02060f;
-  --sky-1: #0a2540;
+  --sky-1: #0a2038;
   --sky-horizon: #1596b0;
   --floor-base: #041321;
   --accent: #5eead4;
   --accent-soft: rgba(94, 234, 212, 0.14);
   --accent-border: rgba(94, 234, 212, 0.35);
-  --card-bg: rgba(4, 18, 38, 0.78);
-  --card-border: rgba(125, 211, 252, 0.32);
-  --glow: rgba(21, 150, 176, 0.35);
+  --card-bg: rgba(4, 18, 38, 0.82);
+  --card-border: rgba(94, 234, 212, 0.24);
+  --glow: rgba(34, 211, 238, 0.35);
 }
 
-/* Cor do humor — usada por anéis, equalizador e acentos */
+body[data-mood='load'],
 body[data-mood='loading'] { --mood: #22d3ee; }
+body[data-mood='err'],
 body[data-mood='error'] { --mood: #ff5d73; }
 body[data-mood='v-listen'] { --mood: #06b6d4; }
 body[data-mood='v-proc'] { --mood: #8b5cf6; }
 body[data-mood='v-speak'] { --mood: #f59e0b; }
+body[data-mood='ok'],
 body[data-mood='normal'],
 body[data-mood=''] { --mood: var(--accent); }
 
-body {
-  font-family: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  background: var(--sky-0);
-  color: var(--text-mid);
-  transition: background-color var(--sky-crossfade) ease;
-}
-
-/* Transição de aba: fade + pequeno deslize */
-@keyframes dream-fade-slide {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+@keyframes fcf-tunnel-enter {
+  0% {
+    opacity: 0;
+    transform: perspective(1100px) translateZ(-260px) scale(0.86);
+    filter: blur(5px) brightness(1.25);
+  }
+  55% {
+    opacity: 0.94;
+    transform: perspective(1100px) translateZ(14px) scale(1.012);
+    filter: blur(0.4px) brightness(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1100px) translateZ(0) scale(1);
+    filter: none;
+  }
 }
 .dream-tab-enter {
-  animation: dream-fade-slide 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fcf-tunnel-enter 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: 50% 35%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dream-tab-enter { animation: none; }
 }
 
-/* Foco visível sempre legível sobre o céu */
-.dream-focus:focus-visible,
-button:focus-visible,
-a:focus-visible,
-select:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--accent);
+.dream-focus:focus-visible {
+  outline: 2px solid #fff;
   outline-offset: 2px;
 }
 
-/* Cartão flutuante base (corpo em components/ui/FloatingCard) */
 .dream-card {
-  background: var(--card-bg);
-  border: 1px solid var(--card-border);
+  background: var(--fcf-card, var(--card-bg));
+  border: 1px solid var(--fcf-line, var(--card-border));
   border-radius: var(--radius-card);
-  backdrop-filter: blur(14px) saturate(1.2);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
-}
-
-@keyframes dream-pulse-dot {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.72); }
-}
-.dream-pulse-dot { animation: dream-pulse-dot 1.6s ease-in-out infinite; }
-
-@keyframes dream-mic-ring {
-  0% { box-shadow: 0 0 0 0 rgba(6, 182, 212, 0.55); }
-  70% { box-shadow: 0 0 0 14px rgba(6, 182, 212, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(6, 182, 212, 0); }
-}
-.dream-mic-live { animation: dream-mic-ring 1.4s ease-out infinite; }
-
-@keyframes dream-toast-in {
-  from { opacity: 0; transform: translateX(-18px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-.dream-toast { animation: dream-toast-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-
-/* prefers-reduced-motion: amplitudes/velocidades reduzidas, sem parallax */
-@media (prefers-reduced-motion: reduce) {
-  .dream-tab-enter,
-  .dream-toast { animation-duration: 1ms; }
-  .dream-pulse-dot,
-  .dream-mic-live { animation: none; }
-  body { transition: none; }
-  * {
-    scroll-behavior: auto !important;
-  }
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }

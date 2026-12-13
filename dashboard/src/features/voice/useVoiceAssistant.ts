@@ -100,10 +100,12 @@ export function useVoiceAssistant(
     // Fallback MediaRecorder → backend (recusa sem STT configurado).
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
       void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+        core.startAnalyser(stream)
         const mr = new MediaRecorder(stream)
         const chunks: Blob[] = []
         mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
         mr.onstop = () => {
+          core.stopAnalyser()
           stream.getTracks().forEach((t) => t.stop())
           const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
           const reader = new FileReader()
@@ -127,12 +129,15 @@ export function useVoiceAssistant(
       return
     }
     setState('unavailable')
-  }, [enabled, identity, langRef, mediaRef, mutedRef, recRef, sendTranscript, setState, setTranscript, speak])
+  }, [core, enabled, identity, langRef, mediaRef, mutedRef, recRef, sendTranscript, setState, setTranscript, speak])
 
   useEffect(() => {
     setState(enabled ? 'idle' : 'off')
-    if (!enabled) stopSpeaking()
-  }, [enabled, setState, stopSpeaking])
+    if (!enabled) {
+      stopSpeaking()
+      core.stopAnalyser()
+    }
+  }, [enabled, setState, stopSpeaking, core.stopAnalyser])
 
   return {
     ...core,
@@ -147,29 +152,97 @@ export function useVoiceAssistantCore(handlers: VoiceHandlers = {}) {
   const [transcript, setTranscript] = useState('')
   const [lang, setLang] = useState<VoiceLang>('pt-PT')
   const [muted, setMuted] = useState(false)
+  const [inputLevel, setInputLevel] = useState(0)
   const recRef = useRef<SpeechRecognitionLike | null>(null)
   const mediaRef = useRef<MediaRecorder | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const analyserRafRef = useRef<number>(0)
+  const speakTimerRef = useRef<number | null>(null)
   const lastAlertAtRef = useRef(0)
   const handlersRef = useRef(handlers)
-  handlersRef.current = handlers
   const mutedRef = useRef(muted)
-  mutedRef.current = muted
   const langRef = useRef(lang)
-  langRef.current = lang
+  useEffect(() => {
+    handlersRef.current = handlers
+    mutedRef.current = muted
+    langRef.current = lang
+  }, [handlers, muted, lang])
+
+  const stopAnalyser = useCallback(() => {
+    if (analyserRafRef.current) {
+      window.cancelAnimationFrame(analyserRafRef.current)
+      analyserRafRef.current = 0
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined)
+      audioCtxRef.current = null
+    }
+    setInputLevel(0)
+  }, [])
+
+  const startAnalyser = useCallback((stream: MediaStream) => {
+    stopAnalyser()
+    if (typeof window === 'undefined') return
+    const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctor) return
+    try {
+      const ctx = new Ctor()
+      const src = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 256
+      src.connect(analyser)
+      const buf = new Uint8Array(analyser.fftSize)
+      audioCtxRef.current = ctx
+      const sample = () => {
+        analyser.getByteTimeDomainData(buf)
+        let sum = 0
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i]! - 128) / 128
+          sum += v * v
+        }
+        const rms = Math.sqrt(sum / buf.length)
+        setInputLevel(Math.min(1, rms * 4.5))
+        analyserRafRef.current = window.requestAnimationFrame(sample)
+      }
+      analyserRafRef.current = window.requestAnimationFrame(sample)
+    } catch {
+      /* fallback visual sem WebAudio */
+    }
+  }, [stopAnalyser])
 
   const speak = useCallback((text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
     if (mutedRef.current) return
+    if (speakTimerRef.current !== null) {
+      window.clearTimeout(speakTimerRef.current)
+      speakTimerRef.current = null
+    }
     window.speechSynthesis.cancel()
     const u = new SpeechSynthesisUtterance(text)
     u.lang = langRef.current
+    setState('speaking')
     u.onstart = () => setState('speaking')
-    u.onend = () => setState((s) => (s === 'speaking' ? 'idle' : s))
-    u.onerror = () => setState((s) => (s === 'speaking' ? 'idle' : s))
+    u.onboundary = () => {
+      window.dispatchEvent(new CustomEvent('dream-voice-syllable'))
+    }
+    const finish = () => {
+      if (speakTimerRef.current !== null) {
+        window.clearTimeout(speakTimerRef.current)
+        speakTimerRef.current = null
+      }
+      setState((s) => (s === 'speaking' ? 'idle' : s))
+    }
+    u.onend = finish
+    u.onerror = finish
     window.speechSynthesis.speak(u)
+    speakTimerRef.current = window.setTimeout(finish, Math.max(3000, Math.min(18000, text.length * 80)))
   }, [])
 
   const stopSpeaking = useCallback(() => {
+    if (speakTimerRef.current !== null) {
+      window.clearTimeout(speakTimerRef.current)
+      speakTimerRef.current = null
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
     }
@@ -192,19 +265,23 @@ export function useVoiceAssistantCore(handlers: VoiceHandlers = {}) {
   }, [speak])
 
   const stopListening = useCallback(() => {
+    stopAnalyser()
     recRef.current?.stop()
     if (mediaRef.current && mediaRef.current.state !== 'inactive') mediaRef.current.stop()
     setState((s) => (s === 'listening' ? 'idle' : s))
-  }, [])
+  }, [stopAnalyser])
 
   useEffect(() => () => {
+    stopAnalyser()
+    if (speakTimerRef.current !== null) window.clearTimeout(speakTimerRef.current)
     recRef.current?.abort?.()
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel()
-  }, [])
+  }, [stopAnalyser])
 
   return {
     state, setState, transcript, setTranscript, lang, setLang,
-    muted, toggleMute, speak, stopSpeaking, announceAlert, stopListening,
+    muted, inputLevel, startAnalyser, stopAnalyser,
+    toggleMute, speak, stopSpeaking, announceAlert, stopListening,
     recRef, mediaRef, handlersRef, langRef, mutedRef,
   }
 }

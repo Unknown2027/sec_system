@@ -26,11 +26,7 @@ function Shell() {
   const [voiceDraft, setVoiceDraft] = useState<Record<string, unknown> | null>(null)
 
   useEffect(() => {
-    if (mode !== 'real' || !identity) {
-      setVoiceEnabled(false)
-      setTtsAlerts(false)
-      return
-    }
+    if (mode !== 'real' || !identity) return
     let cancelled = false
     void api.getFeatureFlags(identity)
       .then((f) => {
@@ -75,13 +71,16 @@ function Shell() {
 
   if (!identity) return <Login />
 
+  const effectiveVoiceEnabled = mode === 'real' && voiceEnabled
+  const effectiveTtsAlerts = mode === 'real' && ttsAlerts
+
   return (
     <Layout
       section={section}
       onSection={setSection}
       healthOk={healthOk}
-      voiceEnabled={voiceEnabled}
-      ttsAlerts={ttsAlerts}
+      voiceEnabled={effectiveVoiceEnabled}
+      ttsAlerts={effectiveTtsAlerts}
       onTtsAlertsChange={setTtsAlerts}
       onVoiceDraft={(d) => {
         setVoiceDraft(d)

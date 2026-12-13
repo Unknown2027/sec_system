@@ -1,15 +1,10 @@
 /**
- * Deriva o "humor" global da cena a partir do estado real:
- *   alerta > a carregar > voz (v-listen/v-proc/v-speak) > offline (erro) > normal
- * Escreve `data-mood` e `data-mode` no <body> (CSS vars em theme.css) e
- * devolve o humor para olho/chão consumirem. Mudanças suaves: o consumidor
- * interpola cores; aqui só muda o alvo.
- *
- * Fontes (nada inventado):
- *  - alerta: erro publicado na sceneStore OU API offline (healthOk=false em REAL)
- *  - a carregar: prop `loading` do ecrã ativo (Layout recebe via prop opcional)
- *  - voz: voiceUiStore (Prompt 13)
- *  - offline: healthOk === false em modo REAL
+ * Deriva o "humor" global da cena a partir do estado real e sincroniza os
+ * data-attributes do <body> usados pelo design "Sentinela":
+ *   data-mode="sim|real"
+ *   data-mood="ok|load|err|v-listen|v-proc|v-speak"
+ *   data-voice="idle|listen|proc|speak|off"
+ *   data-online="true|false"
  */
 import { useEffect, useMemo } from 'react'
 import { useScene } from './sceneStore'
@@ -25,6 +20,15 @@ export interface MoodInputs {
   healthOk?: boolean | null
 }
 
+const CSS_MOOD: Record<SystemMood, string> = {
+  normal: 'ok',
+  loading: 'load',
+  error: 'err',
+  'v-listen': 'v-listen',
+  'v-proc': 'v-proc',
+  'v-speak': 'v-speak',
+}
+
 export function useSystemMood(inputs: MoodInputs = {}): { mood: SystemMood } {
   const { mode } = useSession()
   const scene = useScene()
@@ -34,26 +38,28 @@ export function useSystemMood(inputs: MoodInputs = {}): { mood: SystemMood } {
   const mood = useMemo<SystemMood>(() => {
     const hasSceneError = scene.toasts.some((t) => t.tone === 'danger')
     const offline = mode === 'real' && healthOk === false
-    // 1) alerta / erro
     if (hasSceneError || offline) return 'error'
-    // 2) a carregar
     if (loading) return 'loading'
-    // 3) voz
     if (voice.state === 'listen') return 'v-listen'
     if (voice.state === 'proc') return 'v-proc'
-    if (voice.state === 'speak') return 'v-speak'
-    // 4) normal linha de base
+    if (voice.state === 'speak' || voice.briefingActive) return 'v-speak'
     return 'normal'
-  }, [scene.toasts, mode, healthOk, loading, voice.state])
+  }, [scene.toasts, mode, healthOk, loading, voice.state, voice.briefingActive])
+
+  const effectiveVoice = voice.briefingActive ? 'speak' : voice.state
 
   useEffect(() => {
     const body = document.body
-    body.dataset.mood = mood
-    body.dataset.mode = mode
+    body.dataset.mode = mode === 'real' ? 'real' : 'sim'
+    body.dataset.mood = CSS_MOOD[mood]
+    body.dataset.voice = effectiveVoice
+    body.dataset.online = String(healthOk !== false)
     return () => {
       delete body.dataset.mood
+      delete body.dataset.voice
+      delete body.dataset.online
     }
-  }, [mood, mode])
+  }, [mood, mode, effectiveVoice, healthOk])
 
   return { mood }
 }

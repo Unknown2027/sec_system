@@ -125,9 +125,9 @@ export function PostureScreen() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-black">1 · Onboarding e Postura por Organização</h1>
+        <h1 className="text-lg font-black">1 · Onboarding e Postura por Organização</h1>
         {sim ? <SimulationTag /> : null}
         <Badge tone="accent">client_id = {identity?.clientId}</Badge>
       </div>
@@ -135,12 +135,13 @@ export function PostureScreen() {
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
       {loading ? <Spinner label="A carregar postura do Control Plane…" /> : null}
 
-      <Panel
-        title="Jurisdição / compliance"
-        subtitle="Enquadramento legal da organização (reutilizado no Gate Jurídico do ecrã 4)."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        <div className="max-w-xl">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-12">
+        <Panel
+          title="Jurisdição / compliance"
+          subtitle="Enquadramento legal da organização (Gate Jurídico)."
+          actions={sim ? <SimulationTag /> : undefined}
+          className="xl:col-span-3"
+        >
           <Field label="Jurisdição principal" htmlFor="jurisdiction">
             <Select id="jurisdiction" value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}>
               {JURISDICTIONS.map((j) => (
@@ -148,105 +149,107 @@ export function PostureScreen() {
               ))}
             </Select>
           </Field>
-        </div>
-        <p className="mt-2 text-xs text-muted">
-          Framework selecionado: <strong className="text-slate-200">{jurisdiction}</strong>.
-          Em modo REAL é persistido ao emitir tokens legais.
-        </p>
-      </Panel>
-
-      <Panel
-        title="Modo de resposta por camada"
-        subtitle="Defesa Passiva → Deception → Contenção Automática → Active Response (Gate Jurídico)."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        <div className="grid gap-3 md:grid-cols-3">
-          {LEVELS.map((l) => (
-            <label
-              key={l.id}
-              className={`cursor-pointer rounded-xl border p-3 transition ${
-                level === l.id ? 'border-accent bg-accent/10' : 'border-edge bg-panel-2/50 hover:border-accent/50'
-              }`}
-            >
-              <input
-                type="radio"
-                name="automation_level"
-                value={l.id}
-                checked={level === l.id}
-                onChange={() => setLevel(l.id)}
-                className="mb-2 accent-sky-400"
-              />
-              <span className="block text-sm font-bold">{l.label}</span>
-              <span className="mt-1 block text-xs text-muted">{l.desc}</span>
-            </label>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {layersFor(level).map((layer) => (
-            <Badge key={layer} tone="neutral">{layer}</Badge>
-          ))}
-        </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <PrimaryButton type="button" onClick={() => void saveLevel()} disabled={saving}>
-            {saving ? 'A guardar…' : 'Guardar postura'}
-          </PrimaryButton>
-          {!sim ? (
-            <GhostButton type="button" onClick={() => void reload()} disabled={loading}>
-              Recarregar do Control Plane
-            </GhostButton>
-          ) : null}
-        </div>
-        {flags ? (
-          <p className="mt-3 break-all text-xs text-muted">
-            Snapshot de flags do servidor: <span className="font-mono">{JSON.stringify(flags)}</span>
+          <p className="mt-2.5 text-xs text-muted">
+            Framework selecionado: <strong className="text-slate-200">{jurisdiction}</strong>.
+            Em modo REAL é persistido ao emitir tokens legais.
           </p>
-        ) : null}
-      </Panel>
+        </Panel>
 
-      <Panel
-        title="Ativos Críticos Protegidos"
-        subtitle="Nunca isolados/bloqueados pela automação (isolate_endpoint, block_ip, block_host, kill_and_quarantine)."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        {protectedAssets.length === 0 ? (
-          <EmptyState
-            title="Nenhum ativo protegido registado"
-            hint="Adiciona hosts/IPs críticos (ex.: dc01, 10.0.0.10) que a automação nunca pode conter."
-          />
-        ) : (
-          <ul className="flex flex-wrap gap-2">
-            {protectedAssets.map((a) => (
-              <li key={a} className="inline-flex items-center gap-1 rounded-full border border-danger/50 bg-danger/10 px-2.5 py-1 text-xs font-semibold text-slate-100">
-                <span className="font-mono">{a}</span>
-                <button
-                  type="button"
-                  onClick={() => void removeAsset(a)}
-                  aria-label={`Remover ativo protegido ${a}`}
-                  className="ml-1 rounded-full px-1 text-danger hover:bg-danger/20"
-                >
-                  ×
-                </button>
-              </li>
+        <Panel
+          title="Modo de resposta por camada"
+          subtitle="Defesa Passiva → Deception → Contenção → Active Response."
+          actions={sim ? <SimulationTag /> : undefined}
+          className="xl:col-span-5"
+        >
+          <div className="grid gap-2 sm:grid-cols-3">
+            {LEVELS.map((l) => (
+              <label
+                key={l.id}
+                className={`cursor-pointer rounded-xl border p-2.5 transition ${
+                  level === l.id ? 'border-accent bg-accent/10' : 'border-edge bg-panel-2/50 hover:border-accent/50'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="automation_level"
+                  value={l.id}
+                  checked={level === l.id}
+                  onChange={() => setLevel(l.id)}
+                  className="mb-1.5 accent-sky-400"
+                />
+                <span className="block text-xs font-bold leading-snug">{l.label}</span>
+                <span className="mt-1 block text-[11px] leading-snug text-muted">{l.desc}</span>
+              </label>
             ))}
-          </ul>
-        )}
-        <div className="mt-4 flex flex-wrap items-end gap-2">
-          <div className="min-w-56 flex-1">
-            <Field label="Novo ativo protegido (host ou IP)" htmlFor="new-asset">
-              <TextInput
-                id="new-asset"
-                value={newAsset}
-                onChange={(e) => setNewAsset(e.target.value)}
-                placeholder="dc01 ou 10.0.0.10"
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addAsset() } }}
-              />
-            </Field>
           </div>
-          <PrimaryButton type="button" onClick={() => void addAsset()} disabled={!newAsset.trim()}>
-            Proteger ativo
-          </PrimaryButton>
-        </div>
-      </Panel>
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {layersFor(level).map((layer) => (
+              <Badge key={layer} tone="neutral">{layer}</Badge>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <PrimaryButton type="button" onClick={() => void saveLevel()} disabled={saving}>
+              {saving ? 'A guardar…' : 'Guardar postura'}
+            </PrimaryButton>
+            {!sim ? (
+              <GhostButton type="button" onClick={() => void reload()} disabled={loading}>
+                Recarregar do Control Plane
+              </GhostButton>
+            ) : null}
+          </div>
+          {flags ? (
+            <p className="mt-2 break-all text-[11px] text-muted">
+              Flags: <span className="font-mono">{JSON.stringify(flags)}</span>
+            </p>
+          ) : null}
+        </Panel>
+
+        <Panel
+          title="Ativos Críticos Protegidos"
+          subtitle="Nunca isolados/bloqueados pela automação."
+          actions={sim ? <SimulationTag /> : undefined}
+          className="md:col-span-2 xl:col-span-4 justify-between"
+        >
+          {protectedAssets.length === 0 ? (
+            <EmptyState
+              title="Nenhum ativo protegido registado"
+              hint="Adiciona hosts/IPs críticos (ex.: dc01, 10.0.0.10)."
+            />
+          ) : (
+            <ul className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+              {protectedAssets.map((a) => (
+                <li key={a} className="inline-flex items-center gap-1 rounded-full border border-danger/50 bg-danger/10 px-2.5 py-1 text-xs font-semibold text-slate-100">
+                  <span className="font-mono">{a}</span>
+                  <button
+                    type="button"
+                    onClick={() => void removeAsset(a)}
+                    aria-label={`Remover ativo protegido ${a}`}
+                    className="ml-1 rounded-full px-1 text-danger hover:bg-danger/20"
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-edge/60 pt-2.5">
+            <div className="min-w-44 flex-1">
+              <Field label="Novo ativo protegido (host ou IP)" htmlFor="new-asset">
+                <TextInput
+                  id="new-asset"
+                  value={newAsset}
+                  onChange={(e) => setNewAsset(e.target.value)}
+                  placeholder="dc01 ou 10.0.0.10"
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addAsset() } }}
+                />
+              </Field>
+            </div>
+            <PrimaryButton type="button" onClick={() => void addAsset()} disabled={!newAsset.trim()}>
+              Proteger ativo
+            </PrimaryButton>
+          </div>
+        </Panel>
+      </div>
     </div>
   )
 }

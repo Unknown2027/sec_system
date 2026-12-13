@@ -5,7 +5,7 @@ import { Layout } from '../components/Layout'
 import { voiceUiStore } from '../features/voice-ui/voiceUiStore'
 import { sceneStore } from '../hooks/sceneStore'
 
-function withSession(section: 'overview' | 'counter' = 'overview') {
+function withSession(section: 'overview' | 'posture' | 'counter' = 'overview') {
   return render(
     <SessionCtx.Provider
       value={{
@@ -110,4 +110,69 @@ describe('Olho Onírico — Layout', () => {
     expect(screen.getByText(/Rever e confirmar \(MFA \/ 4 olhos\)/)).toBeInTheDocument()
     expect(screen.getByText(/Descartar/)).toBeInTheDocument()
   })
+
+  it('mudança de secção dispara efeito túnel de velocidade (dream-tunnel)', () => {
+    const spy = vi.fn()
+    window.addEventListener('dream-tunnel', spy)
+    const { rerender } = render(
+      <SessionCtx.Provider
+        value={{
+          identity: { ...SIM_IDENTITY },
+          mode: 'simulation',
+          booting: false,
+          loginComToken: async () => undefined,
+          loginSimulation: () => undefined,
+          logout: () => undefined,
+          setMode: () => undefined,
+        }}
+      >
+        <Layout section="overview" onSection={() => undefined} healthOk={null}>
+          <p>A</p>
+        </Layout>
+      </SessionCtx.Provider>,
+    )
+    expect(spy).not.toHaveBeenCalled()
+    rerender(
+      <SessionCtx.Provider
+        value={{
+          identity: { ...SIM_IDENTITY },
+          mode: 'simulation',
+          booting: false,
+          loginComToken: async () => undefined,
+          loginSimulation: () => undefined,
+          logout: () => undefined,
+          setMode: () => undefined,
+        }}
+      >
+        <Layout section="tactical" onSection={() => undefined} healthOk={null}>
+          <p>B</p>
+        </Layout>
+      </SessionCtx.Provider>,
+    )
+    expect(spy).toHaveBeenCalledTimes(1)
+    const detail = (spy.mock.calls[0]![0] as CustomEvent).detail as { from: string; to: string }
+    expect(detail).toMatchObject({ from: 'overview', to: 'tactical' })
+    window.removeEventListener('dream-tunnel', spy)
+  })
+
+  it('efeitos de voz input (listen) e output (Ouvir Briefing) ativam fases visuais distintas', () => {
+    withSession('posture')
+    const btnBriefing = screen.getByRole('button', { name: 'Ouvir Briefing' })
+    fireEvent.click(btnBriefing)
+    expect(document.body.dataset.voice).toBe('speak')
+    expect(screen.getByText(/Briefing Sentinela:/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Microfone/ })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Parar Briefing' }))
+    expect(voiceUiStore.getSnapshot().briefingActive).toBe(false)
+
+    act(() => {
+      voiceUiStore.setEnabled(true)
+      voiceUiStore.setState('listen')
+      voiceUiStore.setAmplitude(0.72)
+    })
+    expect(document.body.dataset.voice).toBe('listen')
+    expect(screen.getByText('A ouvir…').closest('.fcf-subtitles')).toHaveAttribute('data-voice-phase', 'listen')
+  })
 })
+

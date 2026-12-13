@@ -1,7 +1,7 @@
 /**
- * LivingEye — o olho gigante vivo do "Olho Onírico" (SVG 600×260).
+ * LivingEye — olho vivo "Sentinela" dentro da cápsula .fcf-cap (SVG 600×260).
  * Segue cursor/toque, pisca (3–7s, duplo 25%), adormece com idle,
- * muda de cor por humor e ganha anéis convergentes/expansivos por voz.
+ * muda a íris por modo/humor e emite anéis de voz ao ouvir/falar.
  */
 import { useEffect, useRef, useState } from 'react'
 import { FX } from '../../config/fx'
@@ -11,22 +11,15 @@ import { useIdle } from '../../hooks/useIdle'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import type { SystemMood } from '../../hooks/useSystemMood'
 
-const IRIS: Record<SystemMood, [string, string, string]> = {
-  normal: ['#5b21b6', '#7c3aed', '#1e1b4b'],
+const IRIS_SIM: [string, string, string] = ['#818cf8', '#5b21b6', '#1e0b4b']
+const IRIS_REAL: [string, string, string] = ['#5eead4', '#0ea5e9', '#082f49']
+const IRIS_MOOD: Record<SystemMood, [string, string, string]> = {
+  normal: IRIS_SIM,
   loading: ['#a5f3fc', '#22d3ee', '#0e3a6b'],
   error: ['#ff5d73', '#b0124a', '#3a0620'],
   'v-listen': ['#a5f3fc', '#06b6d4', '#083344'],
   'v-proc': ['#e9d5ff', '#8b5cf6', '#2e1065'],
   'v-speak': ['#fde68a', '#f59e0b', '#78350f'],
-}
-const REAL_IRIS: [string, string, string] = ['#7c3aed', '#5b21b6', '#1e1b4b']
-const MOOD_GLOW: Record<SystemMood, string> = {
-  normal: 'rgba(124,58,237,0.5)',
-  loading: 'rgba(34,211,238,0.5)',
-  error: 'rgba(255,93,115,0.6)',
-  'v-listen': 'rgba(6,182,212,0.5)',
-  'v-proc': 'rgba(139,92,246,0.5)',
-  'v-speak': 'rgba(245,158,11,0.5)',
 }
 
 export interface LivingEyeProps {
@@ -40,25 +33,34 @@ export interface LivingEyeProps {
 
 const CX = 300
 const CY = 130
-const IRIS_R = 62
+const IRIS_R = 66
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
-export function LivingEye({ mood, pointerRef, eyeRef, blinkSignal = 0, className }: LivingEyeProps) {
+export function LivingEye({ mood, mode, pointerRef, eyeRef, blinkSignal = 0, className }: LivingEyeProps) {
   const voice = useVoiceUi()
   const idle = useIdle(FX.eye.sleepAfterS)
   const reduced = useReducedMotion()
-  const rootRef = useRef<HTMLDivElement | null>(null)
   const [blink, setBlink] = useState(0)
   const [gaze, setGaze] = useState({ x: 0, y: 0 })
   const [pupilScale, setPupilScale] = useState(1)
   const [ringPhase, setRingPhase] = useState(0)
   const moodRef = useRef(mood)
-  moodRef.current = mood
   const reducedRef = useRef(reduced)
-  reducedRef.current = reduced
+  const effectiveVoiceState = voice.briefingActive ? 'speak' : voice.state
+  const effectiveAmp = voice.briefingActive ? voice.briefingAmplitude : voice.amplitude
+  const voiceRef = useRef({ state: effectiveVoiceState, amp: effectiveAmp })
+  useEffect(() => {
+    moodRef.current = mood
+    reducedRef.current = reduced
+    voiceRef.current = { state: effectiveVoiceState, amp: effectiveAmp }
+  }, [mood, reduced, effectiveVoiceState, effectiveAmp])
 
-  const iris = mood === 'normal' ? REAL_IRIS : (IRIS[mood] ?? IRIS.normal)
-  const glow = MOOD_GLOW[mood] ?? MOOD_GLOW.normal
+  const iris =
+    mood === 'normal'
+      ? mode === 'real'
+        ? IRIS_REAL
+        : IRIS_SIM
+      : (IRIS_MOOD[mood] ?? IRIS_SIM)
 
   // Piscar espontâneo (3–7 s; 25% duplo).
   useEffect(() => {
@@ -121,7 +123,7 @@ export function LivingEye({ mood, pointerRef, eyeRef, blinkSignal = 0, className
       lastT = now
       const p = pointerRef.current
       const m = moodRef.current
-      const vState = voice.state
+      const { state: vState, amp: vAmp } = voiceRef.current
       const voiceDown = vState === 'listen' ? 0.85 : vState === 'speak' ? 0.35 : 0
       const tx = p.nx * FX.eye.gazeMaxX * (1 - voiceDown * 0.4)
       const ty = Math.max(p.ny * FX.eye.gazeMaxY, voiceDown * FX.eye.gazeMaxY * 0.9)
@@ -135,20 +137,20 @@ export function LivingEye({ mood, pointerRef, eyeRef, blinkSignal = 0, className
       const prox = Math.max(0, 1 - (p.distToEye ?? 1))
       let target = FX.eye.pupilMin + prox * (FX.eye.pupilMax - FX.eye.pupilMin)
       if (m === 'error') target *= 0.62
-      if (m === 'v-listen') target *= 1.4
-      if (m === 'loading' || m === 'v-proc' || m === 'v-speak') target *= 1 + Math.sin(now / 260) * 0.12
-      if (vState === 'speak') target *= 1 + voice.amplitude * 0.35
+      if (m === 'v-listen') target *= 1.32 + vAmp * 0.38
+      if (m === 'loading' || m === 'v-proc' || m === 'v-speak') target *= 1 + Math.sin(now / 240) * 0.12
+      if (vState === 'speak') target *= 1 + vAmp * 0.38
       setPupilScale((s) => {
         const nv = lerp(s, target, 0.12)
         return Math.abs(nv - s) < 0.002 ? s : nv
       })
       if (vState === 'listen' || vState === 'speak') {
-        setRingPhase((ph) => (ph + dt * 0.0012) % 1)
+        setRingPhase((ph) => (ph + dt * (0.001 + vAmp * 0.0014)) % 1)
       }
     }
     raf = window.requestAnimationFrame(loop)
     return () => window.cancelAnimationFrame(raf)
-  }, [pointerRef, voice.state, voice.amplitude])
+  }, [pointerRef])
 
   const onClick = () => {
     setBlink(1)
@@ -156,101 +158,116 @@ export function LivingEye({ mood, pointerRef, eyeRef, blinkSignal = 0, className
   }
 
   const openGap = idle ? FX.eye.sleepyOpen : 1 - blink
-  const lidTop = (1 - openGap) * 120
-  const lidBottom = 260 - (1 - openGap) * 120
+  const lidTop = (1 - openGap) * 124
+  const lidBottom = 260 - (1 - openGap) * 124
   const irisCX = CX + gaze.x
   const irisCY = CY + gaze.y
   const pupilR = 26 * pupilScale
-  const tremble = mood === 'error' && !reduced ? Math.sin(performance.now() / 60) * 1.2 : 0
-  const spinSpeed = mood === 'loading' || mood === 'v-proc' ? '2.4s' : '14s'
-  const rays = Array.from({ length: 24 }, (_, i) => {
-    const a = (i / 24) * Math.PI * 2
+  const spinSpeed = mood === 'loading' || mood === 'v-proc' ? '2.4s' : '16s'
+  const rays = Array.from({ length: 32 }, (_, i) => {
+    const a = (i / 32) * Math.PI * 2
     return {
-      x1: Math.cos(a) * 30,
-      y1: Math.sin(a) * 30,
-      x2: Math.cos(a) * (IRIS_R - 4),
-      y2: Math.sin(a) * (IRIS_R - 4),
+      x1: Math.cos(a) * 28,
+      y1: Math.sin(a) * 28,
+      x2: Math.cos(a) * (IRIS_R - 3),
+      y2: Math.sin(a) * (IRIS_R - 3),
     }
   })
 
   return (
     <div
-      ref={(el) => {
-        rootRef.current = el
-        if (eyeRef) (eyeRef as React.MutableRefObject<HTMLDivElement | null>).current = el
-      }}
-      className={className}
-      style={{ transform: `translate(${tremble}px, 0)` }}
+      ref={eyeRef}
+      className={className ? `fcf-cap ${className}` : 'fcf-cap'}
     >
       <button
         type="button"
         onClick={onClick}
         aria-label="Olho Onírico — clica para piscar"
-        className="block w-full cursor-pointer"
+        className="fcf-eye"
         style={{ background: 'transparent', border: 0, padding: 0 }}
       >
-        <svg viewBox="0 0 600 260" className="h-auto w-full" role="img" aria-label="Olho surreal que segue o cursor">
+        <svg viewBox="0 0 600 260" className="block h-auto w-full" role="img" aria-label="Olho surreal que segue o cursor">
           <defs>
-            <radialGradient id="dream-sclera" cx="50%" cy="45%" r="65%">
-              <stop offset="0%" stopColor="#fffaf2" />
-              <stop offset="55%" stopColor="#f6ead6" />
-              <stop offset="100%" stopColor="#e8d5bd" />
+            <radialGradient id="sentinela-sclera" cx="46%" cy="42%" r="68%">
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="65%" stopColor="#f5ecff" />
+              <stop offset="100%" stopColor="#e2d1ff" />
             </radialGradient>
-            <radialGradient id="dream-iris" cx="42%" cy="38%" r="72%">
+            <radialGradient id="sentinela-iris" cx="44%" cy="40%" r="70%">
               <stop offset="0%" stopColor={iris[0]} />
               <stop offset="52%" stopColor={iris[1]} />
               <stop offset="100%" stopColor={iris[2]} />
             </radialGradient>
-            <filter id="dream-eye-glow" x="-20%" y="-40%" width="140%" height="180%">
-              <feDropShadow dx="0" dy="0" stdDeviation="16" floodColor={glow} floodOpacity="0.85" />
-            </filter>
-            <clipPath id="dream-eye-clip">
-              <path d="M20,130 Q300,-40 580,130 Q300,300 20,130 Z" />
+            <clipPath id="sentinela-eye-clip">
+              <path d="M24,130 Q300,-34 576,130 Q300,294 24,130 Z" />
             </clipPath>
           </defs>
 
-          {/* Anéis de voz: convergem ao ouvir, expandem ao falar */}
-          {(voice.state === 'listen' || voice.state === 'speak') &&
-            [0, 1, 2].map((i) => {
-              const phase = (ringPhase + i / 3) % 1
-              const expand = voice.state === 'speak'
-              const rx = expand ? 170 + phase * 130 : 300 - phase * 130
-              const ry = expand ? 74 + phase * 56 : 130 - phase * 56
-              const op = (1 - phase) * (0.25 + voice.amplitude * 0.6)
-              const stroke = mood === 'v-speak' ? '#f59e0b' : '#06b6d4'
-              return (
-                <ellipse key={i} cx={CX} cy={CY} rx={rx} ry={ry} fill="none" stroke={stroke} strokeWidth={2} opacity={op} />
-              )
-            })}
+          {(effectiveVoiceState === 'listen' || effectiveVoiceState === 'speak') && (
+            <>
+              <ellipse
+                cx={CX}
+                cy={CY}
+                rx={245 + effectiveAmp * 34}
+                ry={102 + effectiveAmp * 16}
+                fill={effectiveVoiceState === 'speak' ? 'rgba(251,191,36,0.16)' : 'rgba(34,211,238,0.16)'}
+                opacity={0.45 + effectiveAmp * 0.55}
+              />
+              {[0, 1, 2, 3].map((i) => {
+                const phase = (ringPhase + i / 4) % 1
+                const expand = effectiveVoiceState === 'speak'
+                const rx = expand ? 168 + phase * 130 : 296 - phase * 126
+                const ry = expand ? 72 + phase * 56 : 128 - phase * 56
+                const op = (expand ? 1 - phase : Math.sin(phase * Math.PI)) * (0.34 + effectiveAmp * 0.62)
+                const stroke = expand
+                  ? (i % 2 === 0 ? '#fbbf24' : '#fde68a')
+                  : (i % 2 === 0 ? '#22d3ee' : '#a5f3fc')
+                return (
+                  <ellipse
+                    key={i}
+                    cx={CX}
+                    cy={CY}
+                    rx={rx}
+                    ry={ry}
+                    fill="none"
+                    stroke={stroke}
+                    strokeWidth={1.6 + effectiveAmp * 2.2}
+                    strokeDasharray={!expand && i % 2 === 1 ? '10 8' : undefined}
+                    opacity={op}
+                  />
+                )
+              })}
+            </>
+          )}
 
-          {/* Halo oval fino ao redor do olho (estética da referência) */}
-
-          <ellipse cx={CX} cy={CY} rx={310} ry={145} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth={1} />
-
-          <g filter="url(#dream-eye-glow)">
-            <path d="M20,130 Q300,-40 580,130 Q300,300 20,130 Z" fill="url(#dream-sclera)" />
-            <g clipPath="url(#dream-eye-clip)">
-              <g transform={`translate(${irisCX} ${irisCY})`}>
-                <circle r={IRIS_R} fill="url(#dream-iris)" />
-                <g style={{ transformOrigin: '0 0', animation: reduced ? undefined : `dream-spin ${spinSpeed} linear infinite` }}>
-                  {rays.map((r, i) => (
-                    <line key={i} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y2} stroke="rgba(255,255,255,0.28)" strokeWidth={2} />
-                  ))}
-                </g>
-                <circle r={IRIS_R} fill="none" stroke="rgba(0,0,0,0.35)" strokeWidth={2} />
-                <circle r={pupilR} fill="#07040f" />
-                <circle cx={-pupilR * 0.35} cy={-pupilR * 0.4} r={pupilR * 0.28} fill="#ffffff" opacity={0.92} />
+          <path d="M24,130 Q300,-34 576,130 Q300,294 24,130 Z" fill="url(#sentinela-sclera)" />
+          <g clipPath="url(#sentinela-eye-clip)">
+            <g transform={`translate(${irisCX} ${irisCY})`}>
+              <circle r={IRIS_R} fill="url(#sentinela-iris)" />
+              <g style={{ transformOrigin: '0 0', animation: reduced ? undefined : `dream-spin ${spinSpeed} linear infinite` }}>
+                {rays.map((r, i) => (
+                  <line
+                    key={i}
+                    x1={r.x1}
+                    y1={r.y1}
+                    x2={r.x2}
+                    y2={r.y2}
+                    stroke={i % 2 === 0 ? 'rgba(255,255,255,0.34)' : 'rgba(196,181,253,0.22)'}
+                    strokeWidth={1.6}
+                  />
+                ))}
               </g>
-              {/* Pálpebras humanas — transição suave na descida/subida */}
-              <path d={`M0,0 L600,0 L600,${lidTop} Q300,${lidTop + 42} 0,${lidTop} Z`} fill="#12062b" opacity={0.96} style={{ transition: 'd 280ms cubic-bezier(0.34,1.56,0.64,1)' }} />
-              <path d={`M0,260 L600,260 L600,${lidBottom} Q300,${lidBottom - 42} 0,${lidBottom} Z`} fill="#12062b" opacity={0.96} style={{ transition: 'd 280ms cubic-bezier(0.34,1.56,0.64,1)' }} />
+              <circle r={IRIS_R} fill="none" stroke="rgba(17,7,44,0.65)" strokeWidth={3} />
+              <circle r={pupilR} fill="#05020d" />
+              <circle cx={-pupilR * 0.36} cy={-pupilR * 0.38} r={pupilR * 0.28} fill="#ffffff" opacity={0.95} />
             </g>
-            <path d="M20,130 Q300,-40 580,130 Q300,300 20,130 Z" fill="none" stroke="#1b0a45" strokeWidth={3} opacity={0.7} />
+            <path d={`M0,0 L600,0 L600,${lidTop} Q300,${lidTop + 40} 0,${lidTop} Z`} fill="#0e0822" opacity={0.98} />
+            <path d={`M0,260 L600,260 L600,${lidBottom} Q300,${lidBottom - 40} 0,${lidBottom} Z`} fill="#0e0822" opacity={0.98} />
           </g>
+          <path d="M24,130 Q300,-34 576,130 Q300,294 24,130 Z" fill="none" stroke="rgba(22,12,48,0.85)" strokeWidth={3} />
         </svg>
       </button>
       <style>{`@keyframes dream-spin { to { transform: rotate(360deg); } }`}</style>
     </div>
   )
 }
-

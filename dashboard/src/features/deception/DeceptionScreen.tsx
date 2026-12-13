@@ -130,129 +130,135 @@ export function DeceptionScreen() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-black">2 · Módulos Opt-in e Cyber Deception</h1>
+        <h1 className="text-lg font-black">2 · Módulos Opt-in e Cyber Deception</h1>
         {sim ? <SimulationTag /> : null}
       </div>
       {error ? <Banner tone="warn">Control Plane: {error}</Banner> : null}
       {notice ? <Banner tone="ok">{notice}</Banner> : null}
       {loading ? <Spinner label="A carregar opt-ins e canaries…" /> : null}
 
-      <Panel
-        title="Módulos opt-in (INV-1)"
-        subtitle="Ativar exige consent_record_ref válido registado. Sem consentimento, a API recusa."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        <div className="grid gap-3 md:grid-cols-3">
-          {MODULES.map((m) => {
-            const o = optins[m.id]
-            return (
-              <div key={m.id} className="rounded-xl border border-edge bg-panel-2/60 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-bold">{m.label}</h3>
-                  <Badge tone={o?.enabled ? 'ok' : 'neutral'}>{o?.enabled ? 'ATIVO' : 'inativo'}</Badge>
+      <div className="grid gap-3 xl:grid-cols-[1.15fr_1fr]">
+        <Panel
+          title="Módulos opt-in (INV-1)"
+          subtitle="Ativar exige consent_record_ref válido registado. Sem consentimento, a API recusa."
+          actions={sim ? <SimulationTag /> : undefined}
+        >
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            {MODULES.map((m) => {
+              const o = optins[m.id]
+              return (
+                <div key={m.id} className="flex flex-col justify-between rounded-xl border border-edge bg-panel-2/60 p-3">
+                  <div>
+                    <div className="flex items-start justify-between gap-1.5">
+                      <h3 className="text-sm font-bold leading-snug">{m.label}</h3>
+                      <Badge tone={o?.enabled ? 'ok' : 'neutral'}>{o?.enabled ? 'ATIVO' : 'inativo'}</Badge>
+                    </div>
+                    <p className="mt-1 text-[11.5px] leading-snug text-muted">{m.desc}</p>
+                  </div>
+                  <div className="mt-2.5">
+                    <Field label={`consent_record_ref (${m.id})`} htmlFor={`consent-${m.id}`}>
+                      <TextInput
+                        id={`consent-${m.id}`}
+                        value={consent[m.id]}
+                        onChange={(e) => setConsent((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                        placeholder="ex.: consent:2026-001"
+                      />
+                    </Field>
+                    {o?.consent_record_ref ? (
+                      <p className="mt-1.5 truncate text-[11px] text-muted" title={o.consent_record_ref}>
+                        Registado: <span className="font-mono text-slate-300">{o.consent_record_ref}</span>
+                      </p>
+                    ) : null}
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      <PrimaryButton type="button" disabled={busy === m.id || o?.enabled} onClick={() => void toggle(m.id, true)}>
+                        Ativar
+                      </PrimaryButton>
+                      <GhostButton type="button" disabled={busy === m.id || !o?.enabled} onClick={() => void toggle(m.id, false)}>
+                        Desativar
+                      </GhostButton>
+                    </div>
+                  </div>
                 </div>
-                <p className="mt-1 text-xs text-muted">{m.desc}</p>
-                <div className="mt-3">
-                  <Field label={`consent_record_ref (${m.id})`} htmlFor={`consent-${m.id}`}>
-                    <TextInput
-                      id={`consent-${m.id}`}
-                      value={consent[m.id]}
-                      onChange={(e) => setConsent((prev) => ({ ...prev, [m.id]: e.target.value }))}
-                      placeholder="ex.: consent:2026-001-rgpd"
-                    />
-                  </Field>
-                </div>
-                {o?.consent_record_ref ? (
-                  <p className="mt-2 break-all text-[11px] text-muted">
-                    Registado: <span className="font-mono text-slate-300">{o.consent_record_ref}</span>
-                  </p>
-                ) : null}
-                <div className="mt-3 flex gap-2">
-                  <PrimaryButton type="button" disabled={busy === m.id || o?.enabled} onClick={() => void toggle(m.id, true)}>
-                    Ativar
-                  </PrimaryButton>
-                  <GhostButton type="button" disabled={busy === m.id || !o?.enabled} onClick={() => void toggle(m.id, false)}>
-                    Desativar
-                  </GhostButton>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </Panel>
-
-      <Panel
-        title="Canary files, tokens, portas armadilhadas e tarpits"
-        subtitle="Armadilhas de deception ativas no tenant. Um toque num canary é sinal de alta confiança."
-        actions={sim ? <SimulationTag /> : undefined}
-      >
-        {canaries.length === 0 ? (
-          <EmptyState
-            title="Nenhum canary/honeypot ativo"
-            hint="Cria o primeiro canary abaixo (ficheiro, token, honeypot ou porta tarpit)."
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="text-xs uppercase text-muted">
-                <tr>
-                  <th className="pb-2 pr-3">Tipo</th>
-                  <th className="pb-2 pr-3">Alvo</th>
-                  <th className="pb-2 pr-3">Estado</th>
-                  <th className="pb-2 pr-3">Criado</th>
-                  <th className="pb-2">Ações</th>
-                </tr>
-              </thead>
-              <tbody>
-                {canaries.map((c) => (
-                  <tr key={c.id} className="border-t border-edge/60">
-                    <td className="py-2 pr-3">
-                      <Badge tone="accent">{canaryLabel(c.kind)}</Badge>
-                      <span className="ml-2 font-mono text-[11px] text-muted">{c.id}</span>
-                    </td>
-                    <td className="max-w-64 truncate py-2 pr-3 font-mono text-xs" title={c.target}>{c.target}</td>
-                    <td className="py-2 pr-3">
-                      <Badge tone={c.active ? 'ok' : 'neutral'}>{c.active ? 'ativo' : 'inativo'}</Badge>
-                    </td>
-                    <td className="py-2 pr-3 text-xs text-muted">{fmtMs(c.created_at_ms)}</td>
-                    <td className="py-2">
-                      <GhostButton type="button" onClick={() => void removeCanary(c.id)}>Remover</GhostButton>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              )
+            })}
           </div>
-        )}
+        </Panel>
 
-        <div className="mt-4 grid gap-3 border-t border-edge pt-4 md:grid-cols-[1fr_2fr_auto] md:items-end">
-          <Field label="Tipo de armadilha" htmlFor="canary-kind">
-            <Select id="canary-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
-              {CANARY_KINDS.map((k) => (
-                <option key={k} value={k}>{canaryLabel(k)}</option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Alvo (ficheiro, token ou host:porta)" htmlFor="canary-target">
-            <TextInput
-              id="canary-target"
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-              placeholder="ex.: \\DC01\Financeiro\salarios.xlsx ou 10.0.0.9:2323"
+        <Panel
+          title="Canary files, tokens, portas armadilhadas e tarpits"
+          subtitle="Armadilhas de deception ativas no tenant. Um toque num canary é sinal de alta confiança."
+          actions={
+            <span className="flex items-center gap-2">
+              {sim ? <SimulationTag /> : (
+                <GhostButton type="button" onClick={() => void reload()} disabled={loading}>Recarregar canaries</GhostButton>
+              )}
+            </span>
+          }
+          className="justify-between"
+        >
+          {canaries.length === 0 ? (
+            <EmptyState
+              title="Nenhum canary/honeypot ativo"
+              hint="Cria o primeiro canary abaixo (ficheiro, token, honeypot ou porta tarpit)."
             />
-          </Field>
-          <PrimaryButton type="button" onClick={() => void createCanary()} disabled={!target.trim() || busy === 'create-canary'}>
-            {busy === 'create-canary' ? 'A criar…' : 'Criar canary'}
-          </PrimaryButton>
-        </div>
-        {!sim ? (
-          <div className="mt-3">
-            <GhostButton type="button" onClick={() => void reload()} disabled={loading}>Recarregar canaries</GhostButton>
+          ) : (
+            <div className="max-h-52 overflow-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-panel/90 text-[11px] uppercase text-muted">
+                  <tr>
+                    <th className="pb-2 pr-2">Tipo</th>
+                    <th className="pb-2 pr-2">Alvo</th>
+                    <th className="pb-2 pr-2">Estado</th>
+                    <th className="pb-2 pr-2">Criado</th>
+                    <th className="pb-2">Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {canaries.map((c) => (
+                    <tr key={c.id} className="border-t border-edge/60">
+                      <td className="py-1.5 pr-2">
+                        <Badge tone="accent">{canaryLabel(c.kind)}</Badge>
+                        <span className="ml-1.5 font-mono text-[10px] text-muted">{c.id}</span>
+                      </td>
+                      <td className="max-w-44 truncate py-1.5 pr-2 font-mono text-[11px]" title={c.target}>{c.target}</td>
+                      <td className="py-1.5 pr-2">
+                        <Badge tone={c.active ? 'ok' : 'neutral'}>{c.active ? 'ativo' : 'inativo'}</Badge>
+                      </td>
+                      <td className="py-1.5 pr-2 text-[11px] text-muted">{fmtMs(c.created_at_ms)}</td>
+                      <td className="py-1.5">
+                        <GhostButton type="button" onClick={() => void removeCanary(c.id)}>Remover</GhostButton>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="mt-3 grid gap-2 border-t border-edge pt-3 sm:grid-cols-[0.9fr_1.4fr_auto] sm:items-end">
+            <Field label="Tipo de armadilha" htmlFor="canary-kind">
+              <Select id="canary-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+                {CANARY_KINDS.map((k) => (
+                  <option key={k} value={k}>{canaryLabel(k)}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Alvo (ficheiro, token ou host:porta)" htmlFor="canary-target">
+              <TextInput
+                id="canary-target"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                placeholder="ex.: \\DC01\Financeiro\salarios.xlsx"
+              />
+            </Field>
+            <PrimaryButton type="button" onClick={() => void createCanary()} disabled={!target.trim() || busy === 'create-canary'}>
+              {busy === 'create-canary' ? 'A criar…' : 'Criar canary'}
+            </PrimaryButton>
           </div>
-        ) : null}
-      </Panel>
+        </Panel>
+      </div>
     </div>
   )
 }

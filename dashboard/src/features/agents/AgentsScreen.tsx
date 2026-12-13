@@ -32,6 +32,7 @@ export function AgentsScreen() {
   const [loading, setLoading] = useState(!sim)
   const [error, setError] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentInfo[]>(sim ? SIM_AGENTS : [])
+  const [mountedAt] = useState(() => Date.now())
 
   const load = useCallback(async () => {
     if (sim || !identity) return
@@ -54,9 +55,9 @@ export function AgentsScreen() {
   const online = agents.filter((a) => derivedStatus(a).label === 'online').length
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="text-xl font-black">Agentes · Inventário e Saúde</h1>
+        <h1 className="text-lg font-black">Agentes · Inventário e Saúde</h1>
         {sim ? <SimulationTag /> : null}
       </div>
       {error ? <Banner tone="warn">Control Plane: {error}</Banner> : null}
@@ -69,7 +70,7 @@ export function AgentsScreen() {
           <GhostButton type="button" onClick={() => void load()} disabled={loading}>Recarregar</GhostButton>
         ) : undefined)}
       >
-        <p className="mb-3 text-xs text-muted">
+        <p className="mb-2 text-xs text-muted">
           {agents.length} agente(s) registado(s) · {online} online(s) (heartbeat nos últimos 2min)
           {sim ? ' — dados de SIMULAÇÃO, não refletem agentes reais.' : ''}
         </p>
@@ -79,9 +80,9 @@ export function AgentsScreen() {
             hint="Arranca um fcf-agent com o client_id deste tenant; ele regista-se automaticamente no Core."
           />
         ) : (
-          <div className="overflow-x-auto">
+          <div className="max-h-64 overflow-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-xs uppercase text-muted">
+              <thead className="sticky top-0 bg-panel/90 text-xs uppercase text-muted">
                 <tr>
                   <th className="pb-2 pr-3">Agente</th>
                   <th className="pb-2 pr-3">OS / Versão</th>
@@ -123,8 +124,8 @@ export function AgentsScreen() {
             </table>
           </div>
         )}
-        <p className="mt-3 text-[11px] text-muted">
-          Registado desde {agents.length ? fmtMs(Math.min(...agents.map((a) => a.registered_at_ms || Date.now()))) : '—'} ·
+        <p className="mt-2 text-[11px] text-muted">
+          Registado desde {agents.length ? fmtMs(Math.min(...agents.map((a) => a.registered_at_ms || mountedAt))) : '—'} ·
           {' '}estados: <span className="text-ok">enabled</span> / disabled / <span className="text-danger">blocked_consent</span> (sem opt-in válido — INV-1).
         </p>
       </Panel>

@@ -1,18 +1,7 @@
 /**
- * Layout "Olho Onírico" — cenário surreal (céus, olho vivo, chão de ondas)
- * com a interface real do SOC por cima:
- *  - cabeçalho: logo "F", título, tenant/utilizador/MFA, chip API,
- *    alternador REAL/SIMULAÇÃO, Terminar sessão (ligação real à sessão);
- *  - centro: olho + cartão central da secção ativa (fade ao mudar de aba);
- *  - esquerda/direita: Ações Rápidas (≤1200px em fluxo?) e Debug (3 cartões
- *    flutuantes inclinados); quando não há dados: "Sem dados reais";
- *  - baixo: TabDock em pílula com microfone de voz;
- *  - canto superior direito: VoicePanel (Prompt 13 real alimenta o store);
- *  - toasts no canto superior esquerdo.
- *
- * Mantém TODA a lógica existente: autenticação/JWT, tenant, REAL vs
- * SIMULAÇÃO, /api, erros do Control Plane (também no Debug), VoiceDock
- * (Prompt 13) continua a ser o dono de STT/TTS — esta camada só o reflete.
+ * Layout "Sentinela" — cenário surreal (céus, sol no horizonte, chão de ondas
+ * fullscreen, olho em cápsula) com cabeçalho único (.fcf-bar), painel único
+ * centrado (.fcf-panel), popovers Voz/Debug (.fcf-pop) e barra inferior (.fcf-dock).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -23,7 +12,6 @@ import { VoiceDock } from '../features/voice/VoiceDock'
 import { LivingEye } from './scene/LivingEye'
 import { WaveFloor } from './scene/WaveFloor'
 import { SkyLayers } from './scene/SkyLayers'
-import { FloatingCard } from './ui/FloatingCard'
 import { TabDock } from './ui/TabDock'
 import { StatusChip } from './ui/StatusChip'
 import { ModeSwitch } from './ui/ModeSwitch'
@@ -58,9 +46,7 @@ export function Layout({
   voiceEnabled?: boolean
   ttsAlerts?: boolean
   onVoiceDraft?: (draft: Record<string, unknown>) => void
-  /** Toggle de "alertas falados" — dono real é App/VoiceDock (feature flags). */
   onTtsAlertsChange?: (enabled: boolean) => void
-  /** Quais ecrãs estão a carregar (para o humor "a carregar"). */
   loadingScreens?: Partial<Record<SectionId, boolean>>
 }) {
   const { identity, mode, logout, setMode } = useSession()
@@ -72,9 +58,16 @@ export function Layout({
   const [blinkSignal, setBlinkSignal] = useState(0)
   const [confirmReal, setConfirmReal] = useState(false)
   const [reloadTick, setReloadTick] = useState(0)
-  const mainRef = useRef<HTMLDivElement | null>(null)
+  const [voiceOpen, setVoiceOpen] = useState(false)
+  const [debugOpen, setDebugOpen] = useState(false)
+  const [briefingText, setBriefingText] = useState<string | null>(null)
+  const briefingTimerRef = useRef<number | null>(null)
+  const briefingCadenceRef = useRef<number | null>(null)
+  const briefingPulseRef = useRef(0)
+  const mainRef = useRef<HTMLElement | null>(null)
+  const shellRef = useRef<HTMLDivElement | null>(null)
+  const prevSectionRef = useRef<SectionId>(section)
 
-  // Loading: prop opcional OU eventos 'dream-loading' publicados pelos ecrãs ativos.
   const [eventLoading, setEventLoading] = useState<Partial<Record<SectionId, boolean>>>({})
   useEffect(() => {
     const onLoading = (e: Event) => {
@@ -87,17 +80,25 @@ export function Layout({
     return () => window.removeEventListener('dream-loading', onLoading)
   }, [])
   const loading = Boolean(loadingScreens?.[section] ?? eventLoading[section])
-  const { mood } = useSystemMood({ loading, healthOk })
+  const { mood: systemMood } = useSystemMood({ loading, healthOk })
+  const mood = briefingText ? 'v-speak' : systemMood
 
   const sim = mode === 'simulation'
   const activeSection = SECTIONS.find((s) => s.id === section)
 
-  // Pisca ao mudar de secção/modo.
   useEffect(() => {
-    setBlinkSignal((n) => n + 1)
+    if (prevSectionRef.current !== section) {
+      const from = prevSectionRef.current
+      prevSectionRef.current = section
+      window.dispatchEvent(new CustomEvent('dream-tunnel', { detail: { from, to: section, durationMs: 560 } }))
+    }
+  }, [section])
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setBlinkSignal((n) => n + 1), 0)
+    return () => window.clearTimeout(t)
   }, [section, mode])
 
-  // Alternar para REAL pede confirmação.
   const handleMode = useCallback(
     (m: 'real' | 'simulation') => {
       if (m === 'real' && mode !== 'real') {
@@ -122,14 +123,11 @@ export function Layout({
     onToggleMode: () => handleMode(mode === 'real' ? 'simulation' : 'real'),
   })
 
-  // Prompt 13 → store visual: reflete enabled/mute/estado transiente.
-  // (VoiceDock mantém o comportamento; aqui só espelhamos para os efeitos.)
   useEffect(() => {
     voiceUiStore.setEnabled(voiceEnabled && !sim)
     voiceUiStore.setAlertsEnabled(Boolean(voiceEnabled && ttsAlerts))
   }, [voiceEnabled, ttsAlerts, sim])
 
-  // Modo leve (FPS) publicado pelo WaveFloor.
   useEffect(() => {
     const onLight = (e: Event) => {
       const d = (e as CustomEvent<{ fps: number }>).detail
@@ -139,196 +137,315 @@ export function Layout({
     return () => window.removeEventListener('dream-lightmode', onLight)
   }, [])
 
-  // Parallax com rAF (olho vs cartões em sentidos opostos), via CSS vars.
-  const parallaxRef = useRef<HTMLDivElement | null>(null)
+  // Parallax do olho com CSS vars --px / --py usadas por .fcf-cap
   useEffect(() => {
     if (reduced || !FX.parallax.enabled) return
     let raf = 0
     const loop = () => {
       raf = window.requestAnimationFrame(loop)
       const p = pointerRef.current
-      const root = parallaxRef.current
+      const root = shellRef.current
       if (root) {
-        const ex = p.nx * FX.parallax.eyeMaxPx
-        const ey = p.ny * FX.parallax.eyeMaxPx * 0.5
-        root.style.setProperty('--dream-eye-x', `${ex.toFixed(1)}px`)
-        root.style.setProperty('--dream-eye-y', `${ey.toFixed(1)}px`)
-        const cxp = -p.nx * FX.parallax.cardsMaxPx
-        const cyp = -p.ny * FX.parallax.cardsMaxPx * 0.5
-        root.style.setProperty('--dream-cards-x', `${cxp.toFixed(1)}px`)
-        root.style.setProperty('--dream-cards-y', `${cyp.toFixed(1)}px`)
+        root.style.setProperty('--px', p.nx.toFixed(3))
+        root.style.setProperty('--py', p.ny.toFixed(3))
       }
     }
     raf = window.requestAnimationFrame(loop)
     return () => window.cancelAnimationFrame(raf)
-
   }, [pointerRef, reduced])
 
+  const stopBriefing = useCallback(() => {
+    if (briefingTimerRef.current !== null) {
+      window.clearTimeout(briefingTimerRef.current)
+      briefingTimerRef.current = null
+    }
+    if (briefingCadenceRef.current !== null) {
+      window.clearInterval(briefingCadenceRef.current)
+      briefingCadenceRef.current = null
+    }
+    briefingPulseRef.current = 0
+    voiceUiStore.setBriefing(false, 0)
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel()
+      } catch {
+        /* ignore */
+      }
+    }
+    setBriefingText(null)
+  }, [])
+
+  const speakBriefing = useCallback(() => {
+    if (briefingText) {
+      stopBriefing()
+      return
+    }
+    if (!identity) return
+    const apiLabel = healthOk === true ? 'API online' : healthOk === false ? 'API offline' : 'estado da API em verificação'
+    const modeLabel = sim ? 'modo simulação sem ligação ao Control Plane real' : `modo real para o tenant ${identity.clientId}`
+    const secLabel = activeSection?.label ?? 'Visão Geral'
+    const errCount = scene.debugLines.length
+    const text = `Sentinela em vigília. ${apiLabel}, ${modeLabel}. Secção ativa: ${secLabel}. ${
+      errCount > 0 ? `${errCount} alerta registado no log de depuração.` : 'Sem erros registados nesta sessão.'
+    }`
+    setBriefingText(text)
+    voiceUiStore.setBriefing(true, 0.45)
+
+    const t0 = performance.now()
+    briefingCadenceRef.current = window.setInterval(() => {
+      const elapsed = performance.now() - t0
+      const syllable = 0.34 + 0.34 * Math.abs(Math.sin(elapsed * 0.011)) + 0.14 * Math.sin(elapsed * 0.023)
+      const amp = Math.min(1, syllable + briefingPulseRef.current)
+      briefingPulseRef.current *= 0.68
+      voiceUiStore.setBriefing(true, amp)
+    }, 65)
+
+    const finishAfter = (ms: number) => {
+      briefingTimerRef.current = window.setTimeout(() => {
+        stopBriefing()
+      }, ms)
+    }
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel()
+        const u = new SpeechSynthesisUtterance(text)
+        u.lang = voice.language
+        u.onboundary = () => {
+          briefingPulseRef.current = 0.28
+        }
+        u.onend = () => stopBriefing()
+        u.onerror = () => finishAfter(4500)
+        window.speechSynthesis.speak(u)
+        finishAfter(12000)
+        return
+      } catch {
+        /* fallback visual */
+      }
+    }
+    finishAfter(5500)
+  }, [activeSection?.label, briefingText, healthOk, identity, scene.debugLines.length, sim, stopBriefing, voice.language])
+
+  useEffect(() => () => stopBriefing(), [stopBriefing])
+
   if (!identity) return null
-  const quickActionsText = sim
-    ? 'Em modo SIMULAÇÃO os indicadores reais não são consultados. Muda para REAL quando quiseres ligar ao Control Plane.'
-    : 'Usa "Atualizar indicadores" / "Recarregar" no ecrã ativo para forçar novas chamadas à API.'
+
+  const sentinelLabel =
+    mood === 'error'
+      ? 'ALERTA NO CONTROL PLANE · VER DEBUG'
+      : voice.state === 'listen'
+        ? 'OUVINDO · SOLTE PARA ENVIAR'
+        : voice.state === 'proc'
+          ? 'PROCESSANDO COMANDO…'
+          : voice.state === 'speak' || briefingText
+            ? 'SENTINELA A FALAR…'
+            : 'SENTINELA EM VIGÍLIA · CLIQUE PARA FALAR'
 
   return (
-    <div ref={parallaxRef} className="relative min-h-screen text-slate-100">
+    <div ref={shellRef} className="relative min-h-screen">
       <SkyLayers mode={mode} />
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 -z-0 h-[42vh] min-h-[240px]">
-        <WaveFloor mood={mood} mode={mode} pointerRef={pointerRef} className="h-full w-full" />
-      </div>
+      <WaveFloor mood={mood} mode={mode} pointerRef={pointerRef} className="fcf-canvas" />
 
       <ToastStack />
 
-      <header className="relative z-20 px-4 pt-4">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3">
-          <div className="flex items-center gap-3">
-            <div
-              className="flex h-10 w-10 items-center justify-center rounded-2xl font-black text-[#12062b] shadow-lg"
-              style={{ background: 'var(--accent)' }}
-              aria-hidden="true"
-            >
-              F
-            </div>
-            <div>
-              <p className="text-sm font-black leading-tight text-slate-50">FCF · Centro de Comando SOC</p>
-              <p className="text-[11px] text-slate-300">
-                tenant <span className="font-mono text-slate-100">{identity.clientId}</span>
-                {' · '}{identity.subject} ({identity.role}){identity.mfa ? ' · MFA' : ''}
-              </p>
-            </div>
+      <div className="fcf-shell">
+        <header className="fcf-bar">
+          <div className="fcf-logo" aria-hidden="true">F</div>
+          <div className="min-w-0">
+            <p className="text-sm font-bold leading-tight text-[var(--fcf-ink)]">FCF · Centro de Comando SOC</p>
+            <p className="fcf-meta truncate">
+              tenant {identity.clientId} · {identity.subject} ({identity.role}){identity.mfa ? ' · MFA' : ''}
+            </p>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <StatusChip health={healthOk} />
             <ModeSwitch mode={mode} onMode={handleMode} />
             <button
               type="button"
-              onClick={logout}
-              className="dream-focus rounded-full border border-white/25 bg-black/30 px-3 py-1.5 text-xs font-bold text-slate-100 backdrop-blur hover:border-rose-300/60"
+              onClick={() => {
+                setVoiceOpen((v) => !v)
+                setDebugOpen(false)
+              }}
+              aria-expanded={voiceOpen}
+              className="fcf-pill"
             >
+              Voz
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDebugOpen((v) => !v)
+                setVoiceOpen(false)
+              }}
+              aria-expanded={debugOpen}
+              className="fcf-pill"
+            >
+              Debug
+            </button>
+            <button type="button" onClick={logout} className="fcf-pill">
               Terminar sessão
             </button>
           </div>
-        </div>
-        {confirmReal ? (
-          <div role="alertdialog" aria-label="Confirmar modo REAL" className="dream-card mx-auto mt-3 flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3">
-            <p className="text-sm font-semibold text-slate-100">
-              Passar para o modo REAL liga ao Control Plane e consulta dados reais do tenant. Confirmas?
-            </p>
-            <span className="ml-auto flex gap-2">
-              <button type="button" onClick={() => { setConfirmReal(false); setMode('real') }} className="dream-focus rounded-lg bg-teal-300 px-3 py-1.5 text-xs font-bold text-[#041321]">
-                Sim, modo REAL
-              </button>
-              <button type="button" onClick={() => setConfirmReal(false)} className="dream-focus rounded-lg border border-white/30 px-3 py-1.5 text-xs font-bold text-slate-100">
-                Cancelar
-              </button>
-            </span>
-          </div>
-        ) : null}
-      </header>
+        </header>
 
-      <div className="relative z-20 mx-auto max-w-7xl px-4 pt-3 lg:absolute lg:right-4 lg:top-20 lg:w-[300px] lg:px-0 lg:pt-0">
+        <section className="fcf-hero" aria-label="Sentinela">
+          <LivingEye mood={mood} mode={mode} pointerRef={pointerRef} eyeRef={eyeRef} blinkSignal={blinkSignal} />
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              className="fcf-sentinel"
+              onClick={() => {
+                if (voiceEnabled && !sim) {
+                  if (voice.state === 'listen') {
+                    window.dispatchEvent(new CustomEvent('dream-voice-ptt', { detail: { phase: 'stop' } }))
+                  } else {
+                    window.dispatchEvent(new CustomEvent('dream-voice-ptt', { detail: { phase: 'start' } }))
+                  }
+                } else {
+                  setVoiceOpen((v) => !v)
+                }
+              }}
+            >
+              <span className="fcf-dot" aria-hidden="true" />
+              {sentinelLabel}
+              {(voice.state === 'listen' || voice.state === 'speak' || Boolean(briefingText)) ? (
+                <span className="fcf-voice-bars" aria-hidden="true">
+                  <span /><span /><span /><span /><span />
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              className="fcf-ghost-amber"
+              onClick={speakBriefing}
+            >
+              {briefingText ? 'Parar Briefing' : 'Ouvir Briefing'}
+            </button>
+          </div>
+        </section>
+
+        <main
+          ref={mainRef}
+          key={`${section}-${reloadTick}`}
+          data-compact={sim && section === 'overview' ? 'true' : undefined}
+          className="fcf-panel dream-tab-enter"
+        >
+          <div className="fcf-panel-head">
+            <div>
+              <p className="fcf-panel-title">{activeSection?.label ?? 'FCF · Centro de Comando SOC'}</p>
+              <p className="fcf-sub">
+                {sim
+                  ? 'Em modo SIMULAÇÃO não há ligação à API real.'
+                  : activeSection?.hint ?? 'Control Plane /api/v1'}
+              </p>
+            </div>
+            <div className="fcf-actions">
+              <button
+                type="button"
+                onClick={reload}
+                aria-label="Recarregar"
+                title="Atualizar indicadores / Recarregar (tecla R)"
+                className="fcf-icon-btn"
+              >
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <polyline points="21 3 21 9 15 9" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          {voice.draft && voice.draft.screenHint === section ? (
+            <div className="mt-4">
+              <DraftBanner
+                draft={voice.draft}
+                onReview={() => {
+                  mainRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
+                  mainRef.current?.querySelector<HTMLElement>('input, select, textarea, button')?.focus()
+                }}
+              />
+            </div>
+          ) : null}
+
+          <div className="mt-4">{children}</div>
+        </main>
+      </div>
+
+      {/* Popover de Voz */}
+      <div className="fcf-pop fcf-pop--voice" hidden={!voiceOpen}>
         <VoicePanel
-          onToggleMute={() => {
-            // O mute real vive no hook Prompt 13 (TTS) — VoiceDock ouve o evento.
-            window.dispatchEvent(new CustomEvent('dream-voice-toggle-mute'))
-          }}
+          onToggleMute={() => window.dispatchEvent(new CustomEvent('dream-voice-toggle-mute'))}
           onToggleAlerts={() => {
             const next = !voice.alertsEnabled
             voiceUiStore.setAlertsEnabled(next)
             onTtsAlertsChange?.(next)
           }}
-          onLanguageChange={(lang) =>
-            window.dispatchEvent(new CustomEvent('dream-voice-lang', { detail: { lang } }))
-          }
-          onExampleCommand={(cmd) =>
-            window.dispatchEvent(new CustomEvent('dream-voice-command', { detail: { text: cmd } }))
-          }
+          onLanguageChange={(lang) => window.dispatchEvent(new CustomEvent('dream-voice-lang', { detail: { lang } }))}
+          onExampleCommand={(cmd) => window.dispatchEvent(new CustomEvent('dream-voice-command', { detail: { text: cmd } }))}
         />
       </div>
 
-
-      <main className="relative z-10 mx-auto max-w-7xl px-4 pb-32 pt-2">
-        <div
-          className="mx-auto w-[min(92vw,620px)]"
-          style={{
-            transform: reduced ? undefined : 'translate(var(--dream-eye-x,0px), var(--dream-eye-y,0px))',
-            transition: 'transform 120ms linear',
-          }}
-        >
-          <LivingEye mood={mood} mode={mode} pointerRef={pointerRef} eyeRef={eyeRef} blinkSignal={blinkSignal} />
+      {/* Popover de Debug & Ações Rápidas */}
+      <div className="fcf-pop fcf-pop--debug" hidden={!debugOpen}>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-slate-100">Consola Debug</h2>
+          <button type="button" onClick={() => setDebugOpen(false)} className="fcf-link" aria-label="Fechar debug">
+            Fechar
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-[var(--fcf-mut)]">Erros reais do Control Plane e últimos indicadores.</p>
+        <div className="mt-2 max-h-44 overflow-auto rounded-xl border border-white/15 bg-black/50 p-2 font-mono text-[11px] leading-relaxed text-slate-300">
+          {scene.debugLines.length ? (
+            scene.debugLines.map((l, i) => <p key={i} className="break-words">{l}</p>)
+          ) : (
+            <p className="text-slate-500">Sem erros registados nesta sessão.</p>
+          )}
+          <p className="mt-1 text-slate-500">mood={mood} · fps={scene.fps || '—'}{scene.lightMode ? ' · modo leve' : ''}</p>
         </div>
 
-        <div
-          className="mt-2 grid gap-4 lg:grid-cols-[minmax(220px,300px)_1fr_minmax(220px,300px)]"
-          style={{
-            transform: reduced ? undefined : 'translate(var(--dream-cards-x,0px), var(--dream-cards-y,0px))',
-            transition: 'transform 140ms linear',
-          }}
-        >
-          <FloatingCard tilt={-3} variant="left" title={<span className="text-sm font-bold text-slate-100">Ações Rápidas</span>}>
-            <p className="text-xs leading-relaxed text-slate-300">{quickActionsText}</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" onClick={reload} className="dream-focus rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-[#12062b]">
-                Atualizar indicadores
-              </button>
-              <button type="button" onClick={reload} className="dream-focus rounded-lg border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-bold text-slate-100">
-                Recarregar
-              </button>
-            </div>
-            <p className="mt-3 text-[11px] text-slate-400">
-              Atalhos: <kbd className="rounded bg-white/15 px-1 font-mono">1</kbd>–<kbd className="rounded bg-white/15 px-1 font-mono">7</kbd> abas ·{' '}
-              <kbd className="rounded bg-white/15 px-1 font-mono">R</kbd> recarregar ·{' '}
-              <kbd className="rounded bg-white/15 px-1 font-mono">M</kbd> modo
-            </p>
-          </FloatingCard>
-
-          <div ref={mainRef} key={`${section}-${reloadTick}`} className="dream-tab-enter">
-            <FloatingCard tilt={0} variant="center">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-lg font-black text-slate-50">{activeSection?.label ?? 'FCF · Centro de Comando SOC'}</p>
-                {sim ? (
-                  <span className="rounded-full border border-amber-300/60 bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-100">SIMULAÇÃO · dry_run</span>
-                ) : (
-                  <span className="rounded-full border border-teal-300/50 bg-teal-400/10 px-2 py-0.5 text-[11px] font-bold text-teal-100">REAL</span>
-                )}
-              </div>
-              {voice.draft && voice.draft.screenHint === section ? (
-                <div className="mb-3">
-                  <DraftBanner
-                    draft={voice.draft}
-                    onReview={() => {
-                      mainRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' })
-                      mainRef.current?.querySelector<HTMLElement>('input, select, textarea, button')?.focus()
-                    }}
-                  />
-                </div>
-              ) : null}
-              {children}
-            </FloatingCard>
+        <div className="mt-3 border-t border-white/10 pt-3">
+          <p className="text-xs font-bold text-slate-200">Ações Rápidas</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" onClick={reload} className="fcf-btn fcf-btn--primary">
+              Atualizar indicadores
+            </button>
+            <button type="button" onClick={reload} className="fcf-btn fcf-btn--ghost">
+              Recarregar
+            </button>
           </div>
-
-          <FloatingCard tilt={3} variant="right" title={<span className="text-sm font-bold text-slate-100">Debug</span>}>
-            <p className="text-xs text-slate-400">Erros reais do Control Plane e últimos indicadores.</p>
-            <div className="mt-2 max-h-56 overflow-auto rounded-xl border border-white/15 bg-black/50 p-2 font-mono text-[11px] leading-relaxed text-slate-300">
-              {scene.debugLines.length ? (
-                scene.debugLines.map((l, i) => <p key={i} className="break-words">{l}</p>)
-              ) : (
-                <p className="text-slate-500">Sem erros registados nesta sessão.</p>
-              )}
-              <p className="mt-1 text-slate-500">mood={mood} · fps={scene.fps || '—'}{scene.lightMode ? ' · modo leve' : ''}</p>
-            </div>
-            <p className="mt-2 text-[11px] text-slate-400">
-              Control Plane <span className="font-mono">/api/v1</span> · sem dados fabricados em REAL.
-            </p>
-          </FloatingCard>
+          <p className="mt-2 text-[11px] text-[var(--fcf-mut)]">
+            Atalhos: <kbd className="rounded bg-white/15 px-1 font-mono">1</kbd>–<kbd className="rounded bg-white/15 px-1 font-mono">7</kbd> abas ·{' '}
+            <kbd className="rounded bg-white/15 px-1 font-mono">R</kbd> recarregar ·{' '}
+            <kbd className="rounded bg-white/15 px-1 font-mono">M</kbd> modo
+          </p>
         </div>
-      </main>
+      </div>
 
-      <footer className="relative z-10 mx-auto max-w-7xl px-4 pb-28 text-[11px] text-slate-400">
-        FCF Dashboard · consome apenas o Control Plane <span className="font-mono">/api/v1</span>. Sem dados
-        fabricados em modo REAL; qualquer dado sintético é marcado SIMULAÇÃO.
-      </footer>
+      {/* Modal de confirmação para modo REAL */}
+      <div className="fcf-modal" hidden={!confirmReal} role="alertdialog" aria-label="Confirmar modo REAL">
+        <div>
+          <p className="font-semibold text-[var(--fcf-ink)]">
+            Passar para o modo REAL liga ao Control Plane e consulta dados reais do tenant. Confirmas?
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setConfirmReal(false)} className="fcf-btn fcf-btn--ghost">
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmReal(false)
+                setMode('real')
+              }}
+              className="fcf-btn fcf-btn--primary"
+            >
+              Sim, modo REAL
+            </button>
+          </div>
+        </div>
+      </div>
 
-      <VoiceSubtitles />
+      <VoiceSubtitles briefingText={briefingText} />
 
       <div className="sr-only" aria-hidden="true">
         <VoiceDock enabled={voiceEnabled} ttsAlerts={ttsAlerts} onNavigate={onSection} onDraft={onVoiceDraft} />
@@ -344,4 +461,3 @@ export function Layout({
     </div>
   )
 }
-

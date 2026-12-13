@@ -29,6 +29,9 @@ export interface VoiceUiSnapshot {
   state: VoiceUiState
   /** Amplitude suavizada 0..1 (microfone/voz) — alimenta olho, anéis e chão. */
   amplitude: number
+  /** Canal visual de saída para Briefing Sentinela (funciona mesmo sem STT). */
+  briefingActive: boolean
+  briefingAmplitude: number
   transcript: string
   responseText: string
   muted: boolean
@@ -44,6 +47,8 @@ export interface VoiceUiSnapshot {
 const OFF: VoiceUiSnapshot = {
   state: 'off',
   amplitude: 0,
+  briefingActive: false,
+  briefingAmplitude: 0,
   transcript: '',
   responseText: '',
   muted: false,
@@ -99,6 +104,11 @@ export const voiceUiStore = {
     const a = Math.max(0, Math.min(1, amplitude))
     if (Math.abs(a - snapshot.amplitude) < 0.005) return
     set({ amplitude: a })
+  },
+  setBriefing(active: boolean, amplitude = 0) {
+    const a = active ? Math.max(0, Math.min(1, amplitude)) : 0
+    if (snapshot.briefingActive === active && Math.abs(a - snapshot.briefingAmplitude) < 0.005) return
+    set({ briefingActive: active, briefingAmplitude: a })
   },
   setTranscript(transcript: string) {
     set({ transcript })

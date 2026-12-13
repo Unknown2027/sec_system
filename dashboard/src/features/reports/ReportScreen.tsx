@@ -122,7 +122,7 @@ export function ReportScreen() {
                 <p className="text-xs text-muted">{report.custody_chain.checked} registos · {report.custody_chain.cases} casos selados</p>
               </div>
             </div>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-2.5 flex flex-wrap gap-2">
               <Badge tone="neutral">plano: {report.plan ? String(report.plan.plan_code) : 'não licenciado'}</Badge>
               <Badge tone="neutral">postura: {report.posture || 'observe'}</Badge>
               <Badge tone="neutral">ativos protegidos: {report.protected_assets}</Badge>
@@ -132,32 +132,34 @@ export function ReportScreen() {
             </div>
           </Panel>
 
-          <Panel title="Consentimentos LGPD/GDPR (INV-1/INV-5)" subtitle="Monitorização de utilizadores só com registo de consentimento válido.">
-            <ul className="space-y-1 text-sm">
-              {Object.entries(report.consents.modules).map(([mod, o]) => (
-                <li key={mod} className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono">{mod}</span>
-                  {o.enabled
-                    ? <Badge tone="warn">ATIVO — consentimento: {o.consent_record_ref ?? '—'}</Badge>
-                    : <Badge tone="ok">desligado</Badge>}
-                </li>
-              ))}
-            </ul>
-          </Panel>
+          <div className="grid gap-3 md:grid-cols-2">
+            <Panel title="Consentimentos LGPD/GDPR (INV-1/INV-5)" subtitle="Monitorização de utilizadores só com registo de consentimento válido.">
+              <ul className="space-y-1 text-sm">
+                {Object.entries(report.consents.modules).map(([mod, o]) => (
+                  <li key={mod} className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">{mod}</span>
+                    {o.enabled
+                      ? <Badge tone="warn">ATIVO — consentimento: {o.consent_record_ref ?? '—'}</Badge>
+                      : <Badge tone="ok">desligado</Badge>}
+                  </li>
+                ))}
+              </ul>
+            </Panel>
 
-          <Panel title="SLA / MTTR e severidade" subtitle="Agregado do período consultado (tenant).">
-            <div className="flex flex-wrap gap-2 text-sm">
-              <span>MTTR: <strong>{fmtMttr(report.incidents.mttr_ms)}</strong></span>
-              {Object.entries(report.incidents.by_severity).map(([sev, n]) => (
-                <Badge key={sev} tone={sev === 'CRITICAL' ? 'danger' : sev === 'WARNING' ? 'warn' : 'neutral'}>
-                  {sev}: {n}
-                </Badge>
-              ))}
-              {Object.entries(report.incidents.by_status).map(([st, n]) => (
-                <Badge key={st} tone="neutral">{st}: {n}</Badge>
-              ))}
-            </div>
-          </Panel>
+            <Panel title="SLA / MTTR e severidade" subtitle="Agregado do período consultado (tenant).">
+              <div className="flex flex-wrap gap-2 text-sm">
+                <span>MTTR: <strong>{fmtMttr(report.incidents.mttr_ms)}</strong></span>
+                {Object.entries(report.incidents.by_severity).map(([sev, n]) => (
+                  <Badge key={sev} tone={sev === 'CRITICAL' ? 'danger' : sev === 'WARNING' ? 'warn' : 'neutral'}>
+                    {sev}: {n}
+                  </Badge>
+                ))}
+                {Object.entries(report.incidents.by_status).map(([st, n]) => (
+                  <Badge key={st} tone="neutral">{st}: {n}</Badge>
+                ))}
+              </div>
+            </Panel>
+          </div>
         </>
       ) : null}
     </div>
